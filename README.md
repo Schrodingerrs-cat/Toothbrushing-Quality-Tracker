@@ -1,4 +1,4 @@
-# Toothbrushing AI Tracker (Research Repository)
+# Toothbrushing Quality Tracker (Research Repository)
 
 This repository tracks our end-to-end work on toothbrush detection and brushing-quality monitoring for Raspberry Pi deployment.  
 It is a research and iteration repo, so multiple versions coexist and each folder captures a different experiment direction.
