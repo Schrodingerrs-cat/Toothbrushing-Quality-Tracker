@@ -1,66 +1,72 @@
-# ML Toothbrush Tracker for Raspberry Pi
+# Toothbrushing AI Tracker (Research Repository)
 
-Your trained CNN running on Pi!
+This repository tracks our end-to-end work on toothbrush detection and brushing-quality monitoring for Raspberry Pi deployment.  
+It is a research and iteration repo, so multiple versions coexist and each folder captures a different experiment direction.
 
-## Quick Start
-```bash
-cd ~/pi_ml_deployment
+## What we are trying to build
 
-# Install tflite-runtime (RECOMMENDED - fast and lightweight)
-pip install tflite-runtime
+- Detect a toothbrush reliably in real time from camera input.
+- Keep tracking stable between detector runs (to reduce compute cost).
+- Map movement to brushing-session logic (timer, mouth quadrants, activity checks).
+- Move from laptop-friendly experiments to Pi-friendly runtime (TFLite/ONNX, lower latency, smaller models).
+- Evaluate practical brushing support against real constraints: lighting, occlusion, motion blur, and false positives.
 
-# Run
-python run_pi_ml.py
-```
+## Repository map
 
-## Alternative: Install ONNX Runtime
-```bash
-pip3 install onnxruntime --break-system-packages
-python run_pi_ml.py
-```
+- `Version1/` - initial baseline and early Pi deployment experiments.
+- `toothbrush_v2/` - modularized pipeline, cleaner training/eval/export flow, and runtime tracker experiments.
+- `toothbrush_v3/` - improved training objective and tracking redesign for better precision and stability.
+- `v3_pi/` - Pi-targeted lightweight runtime variant (deployment-focused).
+- `hand-gesture-recognition-using-onnx/` - parallel hand-landmark based approach integrated for brushing context and quality signals.
 
-## Controls
+## Version history (what each version tries to do)
 
-- **SPACE**: Start/Stop brushing session
-- **q**: Quit
-- **r**: Reset tracker
+### Version 1 (baseline)
+- Goal: prove that CNN-based toothbrush detection can run on-device and drive session logic.
+- Focus: basic detector + first working brushing session flow.
+- Limitation: accuracy and speed tradeoffs were fragile on low-power hardware.
 
-## Performance
+### Version 2 (pipeline cleanup + benchmarking)
+- Goal: make the project maintainable and measurable.
+- Focus:
+  - Better project structure (preprocessing, training, export, benchmark, tracking, session).
+  - MobileNet-based detector variants for faster inference.
+  - Multi-strategy tracking experiments (CNN + ORB/template/frame-diff combinations).
+- Limitation: tracker drift and high false positives in difficult scenes remained a major issue.
 
-**With TFLite:**
-- CNN: ~8-12 FPS
-- Template: ~15 FPS
-- Overall: Smooth!
+### Version 3 (precision + stability push)
+- Goal: reduce false positives and improve runtime robustness.
+- Focus:
+  - Training upgrades (for example focal-style confidence handling and stronger box regression).
+  - Smaller input/model choices for faster inference.
+  - Tracking redesign (optical-flow-centric + drift checks + state logic).
+- Result: better precision/stability than v2, but still sensitive to real-world camera variation and edge cases.
 
-**With ONNX:**
-- CNN: ~3-5 FPS
-- Template: ~15 FPS
-- Overall: Usable
+### v3_pi (deployment-first)
+- Goal: keep acceptable quality while simplifying runtime for Raspberry Pi.
+- Focus: lean pipeline, smaller model footprint, practical controls for headless/display operation.
+- Limitation: deployment constraints still require careful threshold tuning and environment-specific calibration.
 
-## Files
+## Key issues faced across versions
 
-- `models/brush_detector.tflite` - TFLite model (83MB, FAST)
-- `models/brush_detector.onnx` - ONNX model (44MB, backup)
-- `run_pi_ml.py` - Main script (auto-detects runtime)
-- `core/brushing_session.py` - Session management
-- `tracking/tflite_tracker.py` - TFLite tracker
-- `tracking/onnx_tracker.py` - ONNX tracker
+- **False positives** from background textures, fast lighting changes, or hand-object confusion.
+- **Tracker drift** when classical tracking locks on nearby non-toothbrush features.
+- **Domain shift** between curated training data and real deployment scenes.
+- **Latency vs accuracy** tradeoff on Pi-class devices.
+- **Session logic reliability** when detections are intermittent (misses can break smooth quadrant timing).
 
-## Troubleshooting
+## Hand-gesture work and credits
 
-### ImportError: No module named 'tflite_runtime'
-```bash
-pip install tflite-runtime
-```
+The `hand-gesture-recognition-using-onnx/` module extends this project with ONNX hand landmark + gesture signals that support toothbrush position estimation and brushing-quality analysis.
 
-### Camera not found
-```bash
-# Enable camera
-sudo raspi-config
-# Interface Options -> Camera -> Enable
-```
+This work is based on and inspired by:
 
-### Low FPS
-- Close other applications
-- Lower camera resolution in code
-- Use TFLite instead of ONNX
+- [Kazuhito00/hand-gesture-recognition-using-mediapipe](https://github.com/Kazuhito00/hand-gesture-recognition-using-mediapipe) by [@Kazuhito00](https://github.com/Kazuhito00)
+
+Additional references used in that module are documented in its local README.
+
+## Where to start
+
+- For the latest research pipeline: `toothbrush_v3/README.md`
+- For Pi deployment-focused runtime: `v3_pi/README.md`
+- For hand-gesture based approach: `hand-gesture-recognition-using-onnx/README_en.md`
