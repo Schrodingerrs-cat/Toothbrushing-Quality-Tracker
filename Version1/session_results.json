@@ -1,0 +1,14 @@
+{
+  "duration": 74.86871075630188,
+  "duration_target": 120,
+  "duration_met": false,
+  "quadrant_times": {
+    "UL": 15.2984299659729,
+    "UR": 13.816450834274292,
+    "LL": 19.841007232666016,
+    "LR": 13.040191650390625
+  },
+  "quadrant_target": 30,
+  "coverage_met": false,
+  "overall_success": false
+}

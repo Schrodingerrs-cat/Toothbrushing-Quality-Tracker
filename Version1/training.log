@@ -1,0 +1,92 @@
+2026-02-11 00:50:59.764295: I tensorflow/core/util/port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+2026-02-11 00:50:59.802513: I tensorflow/core/platform/cpu_feature_guard.cc:210] This TensorFlow binary is optimized to use available CPU instructions in performance-critical operations.
+To enable the following instructions: AVX2 AVX_VNNI FMA, in other operations, rebuild TensorFlow with the appropriate compiler flags.
+2026-02-11 00:51:00.860718: I tensorflow/core/util/port.cc:153] oneDNN custom operations are on. You may see slightly different numerical results due to floating-point round-off errors from different computation orders. To turn them off, set the environment variable `TF_ENABLE_ONEDNN_OPTS=0`.
+/home/aryans-cat/.local/lib/python3.10/site-packages/matplotlib/projections/__init__.py:63: UserWarning: Unable to import Axes3D. This may be due to multiple versions of Matplotlib being installed (e.g. as a system package and as a pip package). As a result, the 3D projection is not available.
+  warnings.warn("Unable to import Axes3D. This may be due to multiple versions of "
+
+============================================================
+CONFIGURATION
+============================================================
+train_images        : data/dataset/train/images
+train_annotations   : data/dataset/train/labels
+val_images          : data/dataset/val/images
+val_annotations     : data/dataset/val/labels
+batch_size          : 16
+epochs              : 100
+lr                  : 0.001
+img_size            : 416
+patience            : 10
+pretrained          : True
+resume              : None
+checkpoint_dir      : models/checkpoints
+log_dir             : runs/training
+device              : cuda
+============================================================
+
+Train dataset: 6339 images
+Val dataset: 774 images
+
+============================================================
+TRAINING TOOTHBRUSH DETECTOR
+============================================================
+Device: cuda
+Max epochs: 100
+Patience: 10
+Train batches: 397
+Val batches: 49
+============================================================
+
+Epoch 1/100:   0%|          | 0/397 [00:00<?, ?it/s]Epoch 1/100:   0%|          | 0/397 [00:00<?, ?it/s, loss=1.7453, box=0.2026, conf=0.7325]Epoch 1/100:   0%|          | 1/397 [00:00<06:12,  1.06it/s, loss=1.7453, box=0.2026, conf=0.7325]Epoch 1/100:   0%|          | 1/397 [00:01<06:12,  1.06it/s, loss=1.6557, box=0.2176, conf=0.5679]Epoch 1/100:   1%|          | 2/397 [00:01<02:57,  2.23it/s, loss=1.6557, box=0.2176, conf=0.5679]Epoch 1/100:   1%|          | 2/397 [00:01<02:57,  2.23it/s, loss=1.6839, box=0.1999, conf=0.6843]Epoch 1/100:   1%|          | 3/397 [00:01<02:24,  2.72it/s, loss=1.6839, box=0.1999, conf=0.6843]Epoch 1/100:   1%|          | 3/397 [00:01<02:52,  2.28it/s, loss=1.6839, box=0.1999, conf=0.6843]
+Traceback (most recent call last):
+  File "/usr/lib/python3.10/runpy.py", line 196, in _run_module_as_main
+    return _run_code(code, main_globals, None,
+  File "/usr/lib/python3.10/runpy.py", line 86, in _run_code
+    exec(code, run_globals)
+  File "/home/aryans-cat/Desktop/Studies/RoboCare RA/Toothbrushing_nn/models/train.py", line 308, in <module>
+    main()
+  File "/home/aryans-cat/Desktop/Studies/RoboCare RA/Toothbrushing_nn/models/train.py", line 304, in main
+    trainer.train()
+  File "/home/aryans-cat/Desktop/Studies/RoboCare RA/Toothbrushing_nn/models/train.py", line 176, in train
+    train_losses = self.train_epoch()
+  File "/home/aryans-cat/Desktop/Studies/RoboCare RA/Toothbrushing_nn/models/train.py", line 70, in train_epoch
+    for images, targets in pbar:
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/tqdm/std.py", line 1181, in __iter__
+    for obj in iterable:
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/torch/utils/data/dataloader.py", line 701, in __next__
+    data = self._next_data()
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/torch/utils/data/dataloader.py", line 1445, in _next_data
+    return self._process_data(data)
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/torch/utils/data/dataloader.py", line 1491, in _process_data
+    data.reraise()
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/torch/_utils.py", line 715, in reraise
+    raise exception
+ValueError: Caught ValueError in DataLoader worker process 3.
+Original Traceback (most recent call last):
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/torch/utils/data/_utils/worker.py", line 351, in _worker_loop
+    data = fetcher.fetch(index)  # type: ignore[possibly-undefined]
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/torch/utils/data/_utils/fetch.py", line 52, in fetch
+    data = [self.dataset[idx] for idx in possibly_batched_index]
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/torch/utils/data/_utils/fetch.py", line 52, in <listcomp>
+    data = [self.dataset[idx] for idx in possibly_batched_index]
+  File "/home/aryans-cat/Desktop/Studies/RoboCare RA/Toothbrushing_nn/preprocessing/dataset.py", line 137, in __getitem__
+    transformed = self.transform_with_boxes(
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/core/composition.py", line 607, in __call__
+    self.preprocess(data)
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/core/composition.py", line 647, in preprocess
+    self._preprocess_processors(data)
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/core/composition.py", line 674, in _preprocess_processors
+    processor.preprocess(data)
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/core/utils.py", line 256, in preprocess
+    data[data_name] = self.check_and_convert(data[data_name], shape, direction="to")
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/core/bbox_utils.py", line 340, in check_and_convert
+    self.check(converted_data, shape)
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/core/bbox_utils.py", line 355, in check
+    check_bboxes(data)
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/augmentations/utils.py", line 245, in wrapper
+    return func(*args, **kwargs)
+  File "/home/aryans-cat/.local/lib/python3.10/site-packages/albumentations/core/bbox_utils.py", line 614, in check_bboxes
+    raise ValueError(
+ValueError: Expected x_min for bbox [-5.0663948e-07  2.1821049e-01  6.5180647e-01  9.9999952e-01
+  0.0000000e+00] to be in the range [0.0, 1.0], got -5.066394805908203e-07.
+

@@ -1,0 +1,36 @@
+# models / weights
+*.onnx
+*.tflite
+*.pth
+*.pt
+*.pb
+
+# data / outputs
+data/
+checkpoints/
+checkpoints_*/
+models/
+logs/
+runs/
+session/
+analysis/
+benchmark/
+export/
+
+# media
+*.mp4
+
+# python
+__pycache__/
+*.pyc
+.venv/
+
+# nested repos
+**/.git
+*.tar.gz
+Version1/misc/temp_saved_model/
+Version1/misc/tflite_output/
+Version1/misc/pi_deployment_cnn.tar.gz
+Version1/pi_ml_deployment.tar.gz
+toothbrush_v2/models/
+v3_pi/models/

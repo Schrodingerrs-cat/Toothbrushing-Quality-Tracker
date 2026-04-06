@@ -1,0 +1,8 @@
+# Laptop / development: torch, onnxruntime, mediapipe, opencv, albumentations
+torch>=1.12
+onnxruntime>=1.12
+mediapipe>=0.10
+opencv-python>=4.5
+albumentations>=1.0
+numpy
+Pillow
