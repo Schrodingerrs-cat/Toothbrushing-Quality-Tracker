@@ -354,3 +354,18 @@ Camera Frame
 - **Pi:** `requirements_pi.txt` -- tflite-runtime (or ai-edge-litert), opencv-headless
 
 For detailed per-file specs, see **[DOCUMENTATION.md](DOCUMENTATION.md)**.
+
+---
+
+## Integration with Hand-Gesture Pipeline
+
+The v3 `TrackingPipeline` is imported by [`hand-gesture-recognition-using-onnx/app.py`](../hand-gesture-recognition-using-onnx/README_en.md) to provide CNN toothbrush detection as a **gate** for the hand landmark-based brushing tracker.
+
+**How it connects:**
+- `app.py` imports `TrackingPipeline` from `toothbrush_v3/tracking/pipeline.py`
+- CNN runs in SCANNING mode until a toothbrush bbox overlaps a detected hand
+- Once confirmed, hand landmarks take over for orientation/zone/motion tracking
+- CNN periodically re-verifies brush presence (every ~90 frames)
+- If brush is lost, drops back to SCANNING
+
+This integration runs on **laptop only** — the combined pipeline (palm detection + hand landmarks + v3 CNN) is too heavy for RPi Zero 2W. For Pi deployment, use [`v3_pi/`](../v3_pi/).

@@ -1074,3 +1074,50 @@ pip install tflite-runtime
 # 15. Run on Pi
 QT_QPA_PLATFORM=linuxfb python3 run_pi_ml.py
 ```
+
+---
+
+## **Hand-Gesture + CNN Integration (Laptop)**
+
+### **Overview**
+
+The `hand-gesture-recognition-using-onnx/` module combines ONNX hand landmark tracking with the v3 CNN toothbrush detector. This gives accurate brush orientation and tooth zone classification from hand pose, gated by CNN confirmation that a toothbrush is actually present.
+
+### **How to run**
+
+```bash
+cd hand-gesture-recognition-using-onnx
+source .venv/bin/activate   # or create venv and pip install -r requirements.txt
+python app.py
+```
+
+### **Brush Gate State Machine**
+
+The system uses a two-state gate to ensure tracking only activates when a toothbrush is in the user's hand:
+
+| State | CNN behavior | Session timer | Display |
+|-------|-------------|---------------|---------|
+| **SCANNING** | Runs every frame | Paused | "SCANNING — looking for toothbrush..." |
+| **TRACKING** | Re-verifies every ~90 frames | Active (if hand moving) | Zone, motion, grip, brush overlay |
+
+**Transition SCANNING → TRACKING:** CNN detects brush with confidence above threshold AND brush bounding box overlaps a detected hand.
+
+**Transition TRACKING → SCANNING:** CNN fails to find brush overlapping a hand for 3 consecutive re-checks.
+
+### **Key components**
+
+| Component | File | Purpose |
+|-----------|------|---------|
+| Brush gate + main loop | `app.py` | State machine, integration of all subsystems |
+| Grip classifier | `utils/toothbrush_tracking.py` | Detects gripping pose from finger curl + spread |
+| Brush position estimator | `utils/toothbrush_tracking.py` | Estimates brush shaft/head from MCP knuckle line |
+| Zone classifier | `utils/toothbrush_tracking.py` | Maps tilt/swing/roll to 6 tooth zones |
+| Motion classifier | `utils/toothbrush_tracking.py` | Detects brushing motion pattern (circular, vertical, etc.) |
+| ADA session monitor | `utils/brushing_session.py` | 2-min timer, per-zone dwell, fault detection |
+| HUD + dashboard | `utils/hud.py` | Live overlay, dashboard window, session report |
+| CNN detector | `utils/toothbrush_cnn_detector.py` | ONNX/TFLite toothbrush detection |
+| v3 tracking pipeline | `../toothbrush_v3/tracking/pipeline.py` | Full v3 pipeline (imported) |
+
+### **Platform warning**
+
+This pipeline runs 3 neural networks per frame and is **not viable on RPi Zero 2W** (~1-2 FPS). Use for laptop development only. For Pi deployment, use `v3_pi/`.

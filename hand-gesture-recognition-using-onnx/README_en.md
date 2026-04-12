@@ -9,11 +9,13 @@ Based on [Kazuhito00/hand-gesture-recognition-using-mediapipe](https://github.co
 
 ## What it does
 
-1. **Hand detection** — Detects hands via palm detection + 21-point landmark extraction (all ONNX).
-2. **Gesture classification** — Classifies static hand poses (Open/Close/Pointer) and finger motion (Stop/Clockwise/Counter-Clockwise/Move).
-3. **Brush position estimation** — Estimates the toothbrush shaft and head position from knuckle (MCP) landmarks. No separate brush detector needed — the brush axis is assumed parallel to the knuckle line.
-4. **Tooth zone classification** — Maps hand orientation (tilt, swing, roll) to the tooth zone being brushed (upper/lower jaw, front/left/right molars, inner/outer surface).
-5. **Brushing quality monitor** — Tracks ADA compliance: 2-minute total time, 10 s per zone, preferred motion technique.
+1. **Toothbrush detection (CNN gate)** — v3 CNN detector scans every frame until a toothbrush is confirmed in the user's hand. Uses bbox-hand overlap validation. Once confirmed, re-verifies periodically and drops back to scanning if the brush disappears.
+2. **Hand detection** — Detects hands via palm detection + 21-point landmark extraction (all ONNX).
+3. **Grip detection** — Classifies whether the hand is in a gripping pose (fingers curled around an object) using finger-curl ratio and fingertip spread analysis. Temporally smoothed to avoid flicker.
+4. **Gesture classification** — Classifies static hand poses (Open/Close/Pointer) and finger motion (Stop/Clockwise/Counter-Clockwise/Move).
+5. **Brush position estimation** — Estimates the toothbrush shaft and head position from knuckle (MCP) landmarks. The brush axis is assumed parallel to the knuckle line.
+6. **Tooth zone classification** — Maps hand orientation (tilt, swing, roll) to the tooth zone being brushed (upper/lower jaw, front/left/right molars, inner/outer surface).
+7. **Brushing quality monitor** — Tracks ADA compliance: 2-minute total time, 10 s per zone, preferred motion technique. Timer pauses when no brush is in hand or hand is not moving.
 
 ---
 
@@ -56,10 +58,25 @@ This opens two windows:
 | `-he`, `--height` | Camera capture height | `480` |
 | `-mdc`, `--min_detection_confidence` | Palm detection confidence threshold | `0.6` |
 | `-dif`, `--disable_image_flip` | Disable horizontal flip of input | off |
+| `--toothbrush-model` | Path to v3 CNN model (.onnx / .tflite). Set `none` to skip. | auto-detected |
+| `--toothbrush-conf` | CNN confidence threshold | `0.3` |
+| `--toothbrush-img-size` | CNN input size | `160` |
+| `--toothbrush-color` | Use RGB (not grayscale) preprocessing for CNN | off |
+| `--tracker` | v3 tracker backend: `none`, `optflow`, `orb`, `mosse`, `kcf` | `none` |
+| `--no-kalman` | Disable Kalman filter in v3 pipeline | off |
+| `--recheck-interval` | While TRACKING, re-run CNN every N frames | `90` |
+| `--recheck-miss-limit` | Consecutive CNN misses before dropping to SCANNING | `3` |
+| `--hand-speed-thresh` | Hand motion threshold (px/frame); below = timer pauses | `1.5` |
 
 Example — run on a video file at lower resolution:
 ```bash
 python app.py --image path/to/video.mp4 --width 320 --height 240
+```
+
+Example — run with a specific toothbrush model and tighter re-checks:
+```bash
+python app.py --toothbrush-model ../toothbrush_v3/models/detector_v3_lowlight_160.onnx \
+              --recheck-interval 60 --recheck-miss-limit 2
 ```
 
 ### 4. Keyboard controls
@@ -77,6 +94,50 @@ python app.py --image path/to/video.mp4 --width 320 --height 240
 
 - **`output.mp4`** — recorded session video
 - **`logs/`** — JSON session reports, fault logs, and `last_report.png` summary card
+
+---
+
+## Brush Gate State Machine
+
+The system only activates brushing session tracking when a toothbrush is confirmed **in the user's hand**. This prevents false sessions from a brush lying on the counter or other objects.
+
+### States
+
+```
+SCANNING ──────────────────────────────── TRACKING
+   │  CNN every frame, waiting for brush      │  Hand landmarks drive session
+   │  bbox to overlap a detected hand         │  CNN re-verifies every N frames
+   │                                          │
+   └──── brush found + overlaps hand ────────►│
+                                              │
+   ◄──── N consecutive CNN misses ────────────┘
+```
+
+**SCANNING** — CNN toothbrush detector runs every frame. Hand landmarks are still detected (for visualization) but the session timer is paused and shows "SCANNING — looking for toothbrush..." on screen.
+
+**TRACKING** — Toothbrush confirmed in hand. Hand landmarks drive zone classification, motion analysis, brush position estimation, and the ADA quality monitor. CNN re-runs every `--recheck-interval` frames (default 90) to verify the brush is still present and overlapping the hand. If `--recheck-miss-limit` consecutive checks fail (default 3), drops back to SCANNING.
+
+### Why this matters
+
+Without the gate, the session would track brushing motion even when the user is just waving their hand around. The CNN provides ground truth that a toothbrush is physically present; the hand landmarks provide precise orientation tracking. Together they give high-confidence brushing data.
+
+---
+
+## Grip Detection
+
+`GripClassifier` in `utils/toothbrush_tracking.py` detects whether the hand is in a gripping pose.
+
+### How it works
+
+When holding a toothbrush, the fingers curl inward:
+- **Finger curl ratio**: For each finger (index through pinky), check if the fingertip is closer to the wrist than the MCP knuckle. Curled fingers score higher.
+- **Fingertip spread**: When gripping, fingertips cluster tightly together compared to the knuckle spread. A low tip-to-knuckle spread ratio indicates a closed grip.
+
+The final score is `0.7 * curl_score + 0.3 * spread_score`, temporally smoothed over 8 frames to avoid flicker.
+
+### Usage
+
+Grip confidence is displayed on the HUD as `Grip: 0.XX YES/NO`. It serves as additional visual feedback but does not currently gate the session (the CNN brush detection is the primary gate).
 
 ---
 
@@ -191,7 +252,8 @@ ADA guidance: circular and vertical strokes are preferred over horizontal scrubb
     |-- utils.py                        # Image crop/rotate/pad helpers
     |-- cvfpscalc.py                    # FPS calculator
     |-- math_utils.py                   # as_xyz, normalize_vec, cross3
-    |-- toothbrush_tracking.py          # Angles, zones, motion, BrushPositionEstimator
+    |-- toothbrush_tracking.py          # Angles, zones, motion, BrushPositionEstimator, GripClassifier
+    |-- toothbrush_cnn_detector.py      # CNN toothbrush detection (ONNX/TFLite)
     |-- brushing_session.py             # ADA quality monitor + HUDState
     +-- hud.py                          # OpenCV drawing (HUD, dashboard, report)
 ```
@@ -220,6 +282,20 @@ ADA guidance: circular and vertical strokes are preferred over horizontal scrubb
 - [Kazuhito00/hand-gesture-recognition-using-mediapipe](https://github.com/Kazuhito00/hand-gesture-recognition-using-mediapipe)
 - [geaxgx/depthai_hand_tracker](https://github.com/geaxgx/depthai_hand_tracker)
 - [PINTO0309/simple-onnx-processing-tools](https://github.com/PINTO0309/simple-onnx-processing-tools)
+
+## Platform Compatibility
+
+This pipeline is designed for **laptop/desktop development**. It runs 3 neural networks per frame (palm detection + hand landmarks + toothbrush CNN) which requires significant compute.
+
+| Platform | Expected FPS | Viable? |
+|----------|-------------|---------|
+| Laptop (modern CPU) | 15-30 FPS | Yes |
+| RPi 4B (4GB) | 5-8 FPS | Marginal |
+| RPi Zero 2W | 1-2 FPS | No |
+
+For Raspberry Pi deployment, use [`v3_pi/`](../v3_pi/) which runs CNN-only toothbrush detection at 8-12 FPS.
+
+---
 
 ## License
 Apache-2.0 — see [LICENSE](LICENSE).

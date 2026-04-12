@@ -47,6 +47,15 @@ It is a research and iteration repo, so multiple versions coexist and each folde
 - Focus: lean pipeline, smaller model footprint, practical controls for headless/display operation.
 - Limitation: deployment constraints still require careful threshold tuning and environment-specific calibration.
 
+### Hand-gesture integration (current)
+- Goal: combine CNN toothbrush detection with ONNX hand landmark tracking for accurate brush orientation and brushing zone classification.
+- Focus:
+  - **Brush gate state machine**: CNN scans continuously until toothbrush confirmed in hand (bbox overlaps detected hand), then switches to landmark-driven tracking with periodic CNN re-verification.
+  - **Grip detection**: finger-curl + spread heuristic classifies whether the hand is gripping an object (toothbrush) vs open palm.
+  - **Hand orientation → tooth zone**: tilt/swing/roll angles from 21-point landmarks map to 6 canonical tooth zones (upper/lower × front/left/right).
+  - **ADA brushing quality monitor**: 2-minute timer, per-zone dwell tracking, motion classification, fault alerts.
+- Limitation: full hand-gesture pipeline is **too heavy for RPi Zero 2W** (~1-2 FPS). Best used on laptop/desktop for development and quality assessment. Pi deployment should use v3_pi (CNN-only).
+
 ## Key issues faced across versions
 
 - **False positives** from background textures, fast lighting changes, or hand-object confusion.
@@ -69,4 +78,15 @@ Additional references used in that module are documented in its local README.
 
 - For the latest research pipeline: `toothbrush_v3/README.md`
 - For Pi deployment-focused runtime: `v3_pi/README.md`
-- For hand-gesture based approach: `hand-gesture-recognition-using-onnx/README_en.md`
+- For hand-gesture + CNN integration (laptop): `hand-gesture-recognition-using-onnx/README_en.md`
+
+## Platform notes
+
+| Approach | Target hardware | Expected FPS |
+|----------|----------------|-------------|
+| v3_pi (CNN-only + Kalman) | RPi Zero 2W | 8-12 FPS |
+| toothbrush_v3 (CNN + optical flow) | RPi Zero 2W / laptop | 12-15 FPS |
+| hand-gesture + CNN integration | Laptop / desktop | 15-30 FPS |
+| hand-gesture + CNN integration | RPi Zero 2W | 1-2 FPS (not viable) |
+
+The full hand-gesture pipeline (palm detection + hand landmarks + toothbrush CNN) requires too much compute for the Pi Zero 2W. Use v3_pi for Pi deployment.
