@@ -517,6 +517,74 @@ class HandMotionTracker:
         self._history.clear()
 
 
+# ---------------------------------------------------------------------------
+# Grip classifier — detect if hand is gripping an object (toothbrush)
+# ---------------------------------------------------------------------------
+
+# Fingertip and PIP (proximal interphalangeal) joint indices
+_FINGER_TIPS = [4, 8, 12, 16, 20]   # thumb, index, middle, ring, pinky
+_FINGER_PIPS = [3, 6, 10, 14, 18]   # one joint below the tip
+_FINGER_MCPS = [2, 5, 9, 13, 17]    # knuckles (MCP joints)
+
+
+class GripClassifier:
+    """
+    Detect whether the hand is in a gripping pose (fingers curled around object).
+
+    When holding a toothbrush:
+    - Index, middle, ring, pinky fingertips are CLOSER to wrist than their MCPs
+      (fingers curled inward)
+    - Thumb may be extended or wrapped
+
+    Returns a confidence score [0, 1] and a boolean.
+    Uses temporal smoothing to avoid flicker.
+    """
+
+    def __init__(self, smooth_frames: int = 8, threshold: float = 0.5) -> None:
+        self._threshold = threshold
+        self._history: Deque[float] = deque(maxlen=smooth_frames)
+
+    def update(self, landmarks: LandmarksLike) -> Tuple[bool, float]:
+        """
+        Returns (is_gripping, confidence).
+        confidence is temporally smoothed.
+        """
+        lm = as_xyz(landmarks)[:, :2]  # pixel coords, drop z
+        wrist = lm[_IDX_WRIST]
+
+        curled = 0
+        total = 4  # index, middle, ring, pinky (skip thumb — ambiguous)
+
+        for i in range(1, 5):  # fingers 1-4 (skip thumb)
+            tip = lm[_FINGER_TIPS[i]]
+            mcp = lm[_FINGER_MCPS[i]]
+            # Curled = tip closer to wrist than MCP
+            tip_dist = float(np.linalg.norm(tip - wrist))
+            mcp_dist = float(np.linalg.norm(mcp - wrist))
+            if tip_dist < mcp_dist * 1.15:  # 15% margin
+                curled += 1
+
+        # Also check: fingertips cluster together (gripping = tight spread)
+        tips = lm[[8, 12, 16, 20]]  # index-pinky tips
+        tip_spread = float(np.std(np.linalg.norm(tips - tips.mean(axis=0), axis=1)))
+        knuckles = lm[[5, 9, 13, 17]]
+        knuckle_spread = float(np.std(np.linalg.norm(knuckles - knuckles.mean(axis=0), axis=1)))
+        # When gripping: tips are tighter than knuckles
+        spread_ratio = tip_spread / (knuckle_spread + 1e-6)
+
+        # Score: curl dominates, spread ratio is secondary
+        curl_score = curled / total
+        spread_score = max(0.0, 1.0 - spread_ratio) if spread_ratio < 1.5 else 0.0
+        raw_conf = 0.7 * curl_score + 0.3 * spread_score
+
+        self._history.append(raw_conf)
+        smoothed = float(np.mean(self._history))
+        return smoothed >= self._threshold, smoothed
+
+    def reset(self) -> None:
+        self._history.clear()
+
+
 def expand_bbox_xyxy(
     x1: float,
     y1: float,

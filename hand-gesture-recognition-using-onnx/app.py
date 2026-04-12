@@ -23,8 +23,11 @@ from model import PointHistoryClassifier
 from utils.toothbrush_tracking import (
     BrushingMotionClassifier,
     BrushPositionEstimator,
+    GripClassifier,
     HandMotionTracker,
+    brush_bbox_overlaps_hand,
     classify_tooth_zone,
+    expand_bbox_xyxy,
 )
 from utils.brushing_session import BrushingSession, IDLE_TIMEOUT_S
 from utils.hud import draw_hud, draw_dashboard, make_report_image
@@ -65,11 +68,15 @@ def get_args():
                         help='Tracker backend for v3 pipeline (default: none = CNN every frame + Kalman)')
     parser.add_argument('--no-kalman', action='store_true',
                         help='Disable Kalman filter in the v3 pipeline')
-    # Brush detection window
+    # Brush gate: CNN re-verify interval while tracking
     parser.add_argument(
-        '--brush-detect-frames', type=int, default=90,
-        help='Number of frames to run brush detection. Once confirmed, CNN stops. '
-             'Default 90 (~3 s at 30 fps). Set 0 to run forever.',
+        '--recheck-interval', type=int, default=90,
+        help='While TRACKING, re-run CNN every N frames to verify brush still present. '
+             'Default 90 (~3 s at 30 fps).',
+    )
+    parser.add_argument(
+        '--recheck-miss-limit', type=int, default=3,
+        help='Consecutive CNN re-check misses before dropping back to SCANNING.',
     )
     # Motion detection thresholds
     parser.add_argument(
@@ -180,6 +187,7 @@ def main():
     zone_histories:     dict = {}
     brush_estimators:   dict = {}   # trackid → BrushPositionEstimator
     hand_motion_trackers: dict = {} # trackid → HandMotionTracker
+    grip_classifiers:   dict = {}   # trackid → GripClassifier
 
     # --- v3 tracking pipeline (replaces bare CNN detector) ---
     tb_pipeline = None
@@ -226,9 +234,12 @@ def main():
     prev_number = -1
     image       = None
 
-    # Brush detection window: run CNN for first N frames, then lock result
-    brush_detect_budget = args.brush_detect_frames  # frames remaining
-    brush_confirmed     = False                     # latched True once pipeline enters TRACKING
+    # --- Brush gate state machine ---
+    # States: "SCANNING" (looking for brush), "TRACKING" (brush confirmed in hand)
+    brush_gate_state    = "SCANNING"
+    recheck_counter     = 0        # frames since last CNN re-verify
+    recheck_miss_streak = 0        # consecutive CNN misses while TRACKING
+    last_confirmed_bbox = None     # last CNN-confirmed brush bbox
 
     while True:
         fps = cvFpsCalc.get()
@@ -269,6 +280,7 @@ def main():
             zone_histories.clear()
             brush_estimators.clear()
             hand_motion_trackers.clear()
+            grip_classifiers.clear()
 
             # Check idle timeout → auto-end session
             idle_s = time.monotonic() - last_hand_time
@@ -348,31 +360,63 @@ def main():
                 palm_trackid_cxcy[new_trackid]         = [rcx, rcy]
                 palm_trackid_box_x1y1s[new_trackid]    = [x1, y1]
 
-            # --- v3 tracking pipeline: detect & track toothbrush ---
-            brush_ok = True
+            # --- v3 tracking pipeline: brush gate state machine ---
+            brush_ok = False
             tb_bbox = None
             tb_conf = 0.0
             tb_method = "none"
             if tb_pipeline is not None:
-                # Run CNN only while budget remains or until brush is confirmed
-                budget_spent = (
-                    args.brush_detect_frames > 0      # budget was set
-                    and brush_detect_budget <= 0       # and it's exhausted
-                    and brush_confirmed                # and we got a confirmation
-                )
-                if not budget_spent:
+                if brush_gate_state == "SCANNING":
+                    # Run CNN every frame until brush found overlapping a hand
                     tb_bbox, tb_conf, tb_method = tb_pipeline.process_frame(image)
-                    if tb_pipeline.is_tracking and tb_bbox is not None:
-                        brush_confirmed = True
-                    if args.brush_detect_frames > 0 and brush_detect_budget > 0:
-                        brush_detect_budget -= 1
-                        if brush_detect_budget == 0:
-                            if brush_confirmed:
-                                print("[toothbrush] brush confirmed — stopping detector")
+                    if tb_bbox is not None and tb_pipeline.is_tracking:
+                        # Check brush bbox overlaps any detected hand
+                        for nrr in not_rotate_rects:
+                            _, _, hx1, hy1, hx2, hy2, _ = nrr
+                            if brush_bbox_overlaps_hand(tb_bbox, hx1, hy1, hx2, hy2):
+                                brush_gate_state = "TRACKING"
+                                recheck_counter = 0
+                                recheck_miss_streak = 0
+                                last_confirmed_bbox = tb_bbox
+                                brush_ok = True
+                                print("[brush-gate] SCANNING → TRACKING (brush in hand)")
+                                break
+                elif brush_gate_state == "TRACKING":
+                    brush_ok = True
+                    recheck_counter += 1
+                    # Periodic re-verify: run CNN every N frames
+                    if recheck_counter >= args.recheck_interval:
+                        recheck_counter = 0
+                        tb_bbox, tb_conf, tb_method = tb_pipeline.process_frame(image)
+                        if tb_bbox is not None:
+                            # Verify still overlaps hand
+                            overlap = False
+                            for nrr in not_rotate_rects:
+                                _, _, hx1, hy1, hx2, hy2, _ = nrr
+                                if brush_bbox_overlaps_hand(tb_bbox, hx1, hy1, hx2, hy2):
+                                    overlap = True
+                                    break
+                            if overlap:
+                                recheck_miss_streak = 0
+                                last_confirmed_bbox = tb_bbox
                             else:
-                                print("[toothbrush] detection window expired — no brush found")
-                # After detection window: use latched result
-                brush_ok = brush_confirmed
+                                recheck_miss_streak += 1
+                        else:
+                            recheck_miss_streak += 1
+
+                        if recheck_miss_streak >= args.recheck_miss_limit:
+                            brush_gate_state = "SCANNING"
+                            brush_ok = False
+                            last_confirmed_bbox = None
+                            print("[brush-gate] TRACKING → SCANNING (brush lost)")
+                    else:
+                        # Between re-checks: use last confirmed bbox for display
+                        tb_bbox = last_confirmed_bbox
+                        tb_conf = 0.0  # no fresh CNN score
+                        tb_method = "cached"
+            else:
+                # No CNN pipeline — trust hand landmarks unconditionally
+                brush_ok = True
 
         # ============================================================= HandLandmark
         if len(cropted_rotated_hands_images) > 0:
@@ -417,8 +461,12 @@ def main():
                                (text_x, text_y), cv.FONT_HERSHEY_SIMPLEX, 0.8,
                                (59,255,255), 1, cv.LINE_AA)
 
-                    # --- toothbrush tracking ---
+                    # --- grip detection ---
                     lm_float = np.asarray(landmark, dtype=np.float64)
+                    gc = grip_classifiers.setdefault(trackid, GripClassifier())
+                    is_gripping, grip_conf = gc.update(lm_float)
+
+                    # --- toothbrush tracking (only when brush gate OK) ---
                     mc = motion_classifiers.setdefault(trackid, BrushingMotionClassifier(window=20))
                     zh = zone_histories.setdefault(trackid, deque(maxlen=30))
 
@@ -430,23 +478,37 @@ def main():
                     zone_str = f'{smoothed_zone[0]} {smoothed_zone[1]} ({smoothed_zone[2]})'
 
                     tb_y = text_y + 40
-                    cv.putText(debug_image, f'Motion:{motion_label}',
-                               (text_x, tb_y), cv.FONT_HERSHEY_SIMPLEX, 0.65,
-                               (0,0,0), 2, cv.LINE_AA)
-                    cv.putText(debug_image, f'Motion:{motion_label}',
-                               (text_x, tb_y), cv.FONT_HERSHEY_SIMPLEX, 0.65,
-                               (0,200,255), 1, cv.LINE_AA)
-                    cv.putText(debug_image, f'Zone:{zone_str}',
-                               (text_x, tb_y+22), cv.FONT_HERSHEY_SIMPLEX, 0.65,
-                               (0,0,0), 2, cv.LINE_AA)
-                    cv.putText(debug_image, f'Zone:{zone_str}',
-                               (text_x, tb_y+22), cv.FONT_HERSHEY_SIMPLEX, 0.65,
-                               (0,200,255), 1, cv.LINE_AA)
 
-                    # --- brush position estimation ---
+                    # Grip indicator
+                    grip_color = (0, 220, 100) if is_gripping else (0, 100, 220)
+                    grip_label = f'Grip:{grip_conf:.2f} {"YES" if is_gripping else "NO"}'
+                    cv.putText(debug_image, grip_label,
+                               (text_x, tb_y), cv.FONT_HERSHEY_SIMPLEX, 0.55,
+                               (0,0,0), 2, cv.LINE_AA)
+                    cv.putText(debug_image, grip_label,
+                               (text_x, tb_y), cv.FONT_HERSHEY_SIMPLEX, 0.55,
+                               grip_color, 1, cv.LINE_AA)
+
+                    if brush_ok:
+                        # Show motion/zone only when brush confirmed
+                        cv.putText(debug_image, f'Motion:{motion_label}',
+                                   (text_x, tb_y+20), cv.FONT_HERSHEY_SIMPLEX, 0.55,
+                                   (0,0,0), 2, cv.LINE_AA)
+                        cv.putText(debug_image, f'Motion:{motion_label}',
+                                   (text_x, tb_y+20), cv.FONT_HERSHEY_SIMPLEX, 0.55,
+                                   (0,200,255), 1, cv.LINE_AA)
+                        cv.putText(debug_image, f'Zone:{zone_str}',
+                                   (text_x, tb_y+40), cv.FONT_HERSHEY_SIMPLEX, 0.55,
+                                   (0,0,0), 2, cv.LINE_AA)
+                        cv.putText(debug_image, f'Zone:{zone_str}',
+                                   (text_x, tb_y+40), cv.FONT_HERSHEY_SIMPLEX, 0.55,
+                                   (0,200,255), 1, cv.LINE_AA)
+
+                    # --- brush position estimation (always, for visual feedback) ---
                     bpe = brush_estimators.setdefault(trackid, BrushPositionEstimator())
                     brush = bpe.update(lm_float)
-                    debug_image = draw_brush_overlay(debug_image, brush)
+                    if brush_ok:
+                        debug_image = draw_brush_overlay(debug_image, brush)
 
                     # --- feed the session quality monitor (first/primary hand only) ---
                     if trackid == primary_tid:
@@ -457,12 +519,12 @@ def main():
                         hand_speed = hmt.mean_speed()
                         timer_active = True
                         pause_reason = ""
-                        if hand_speed < args.hand_speed_thresh:
+                        if not brush_ok:
+                            timer_active = False
+                            pause_reason = "No brush in hand"
+                        elif hand_speed < args.hand_speed_thresh:
                             timer_active = False
                             pause_reason = "Hand not moving"
-                        elif tb_pipeline is not None and not brush_ok:
-                            timer_active = False
-                            pause_reason = "No brush detected"
                         session.update(
                             zone=smoothed_zone,
                             motion=motion_label,
@@ -548,6 +610,7 @@ def main():
                 zone_histories.clear()
                 brush_estimators.clear()
                 hand_motion_trackers.clear()
+                grip_classifiers.clear()
                 if not session_ended:
                     session.keepalive()
         else:
@@ -556,6 +619,19 @@ def main():
             zone_histories.clear()
             brush_estimators.clear()
             hand_motion_trackers.clear()
+            grip_classifiers.clear()
+
+        # --- Brush gate state banner ---
+        if tb_pipeline is not None:
+            if brush_gate_state == "SCANNING":
+                banner = "SCANNING — looking for toothbrush..."
+                banner_color = (0, 180, 240)  # amber
+                cv.putText(debug_image, banner,
+                           (cap_width // 2 - 180, cap_height - 14),
+                           cv.FONT_HERSHEY_SIMPLEX, 0.6, (0,0,0), 3, cv.LINE_AA)
+                cv.putText(debug_image, banner,
+                           (cap_width // 2 - 180, cap_height - 14),
+                           cv.FONT_HERSHEY_SIMPLEX, 0.6, banner_color, 1, cv.LINE_AA)
 
         # --- Toothbrush v3 pipeline box ---
         if tb_bbox is not None and tb_pipeline is not None:
@@ -566,9 +642,12 @@ def main():
                 debug_image, (bx, by), (bx + bw, by + bh),
                 box_color, 2, cv.LINE_AA,
             )
-            state_label = "TRACK" if brush_ok else "SEARCH"
+            state_label = brush_gate_state
+            label_text = f"{state_label} {tb_method}"
+            if tb_conf > 0:
+                label_text += f" {tb_conf:.2f}"
             cv.putText(
-                debug_image, f"{state_label} {tb_method} {tb_conf:.2f}",
+                debug_image, label_text,
                 (bx, max(18, by - 4)),
                 cv.FONT_HERSHEY_SIMPLEX, 0.5, box_color, 1, cv.LINE_AA,
             )
