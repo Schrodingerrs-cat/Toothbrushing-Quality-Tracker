@@ -25,9 +25,7 @@ from utils.toothbrush_tracking import (
     BrushPositionEstimator,
     GripClassifier,
     HandMotionTracker,
-    brush_bbox_overlaps_hand,
     classify_tooth_zone,
-    expand_bbox_xyxy,
 )
 from utils.brushing_session import BrushingSession, IDLE_TIMEOUT_S
 from utils.hud import draw_hud, draw_dashboard, make_report_image
@@ -245,7 +243,8 @@ def main():
         fps = cvFpsCalc.get()
         tb_bbox = None
         tb_conf = 0.0
-        brush_ok = True
+        tb_method = "none"
+        brush_ok = False
 
         key = (cv.waitKey(1) if not args.image
                else cv.waitKey(0) if image is not None and args.image
@@ -264,13 +263,56 @@ def main():
         image = image if args.disable_image_flip else cv.flip(image, 1)
         debug_image = copy.deepcopy(image)
 
-        # ============================================================= PalmDetection
-        hands = palm_detection(image)
+        # ============================================================= CNN Brush Detection (runs FIRST)
+        # Only fire hand gesture pipeline once the toothbrush is detected.
+        if tb_pipeline is not None:
+            if brush_gate_state == "SCANNING":
+                # Run CNN every frame until brush is found
+                tb_bbox, tb_conf, tb_method = tb_pipeline.process_frame(image)
+                if tb_bbox is not None and tb_pipeline.is_tracking:
+                    brush_gate_state = "TRACKING"
+                    recheck_counter = 0
+                    recheck_miss_streak = 0
+                    last_confirmed_bbox = tb_bbox
+                    brush_ok = True
+                    print("[brush-gate] SCANNING → TRACKING (brush detected)")
+            elif brush_gate_state == "TRACKING":
+                brush_ok = True
+                recheck_counter += 1
+                # Periodic re-verify
+                if recheck_counter >= args.recheck_interval:
+                    recheck_counter = 0
+                    tb_bbox, tb_conf, tb_method = tb_pipeline.process_frame(image)
+                    if tb_bbox is not None:
+                        recheck_miss_streak = 0
+                        last_confirmed_bbox = tb_bbox
+                    else:
+                        recheck_miss_streak += 1
 
+                    if recheck_miss_streak >= args.recheck_miss_limit:
+                        brush_gate_state = "SCANNING"
+                        brush_ok = False
+                        last_confirmed_bbox = None
+                        print("[brush-gate] TRACKING → SCANNING (brush lost)")
+                else:
+                    # Between re-checks: use last confirmed bbox for display
+                    tb_bbox = last_confirmed_bbox
+                    tb_conf = 0.0
+                    tb_method = "cached"
+        else:
+            # No CNN pipeline — trust hand landmarks unconditionally
+            brush_ok = True
+
+        # ============================================================= PalmDetection
+        # Only run hand gesture pipeline when brush is confirmed (or no CNN loaded)
+        hands = []
         rects = []
         not_rotate_rects = []
         rects_tuple = None
         cropted_rotated_hands_images = []
+
+        if brush_ok:
+            hands = palm_detection(image)
 
         hand_detected_this_frame = len(hands) > 0
 
@@ -359,64 +401,6 @@ def main():
 
                 palm_trackid_cxcy[new_trackid]         = [rcx, rcy]
                 palm_trackid_box_x1y1s[new_trackid]    = [x1, y1]
-
-            # --- v3 tracking pipeline: brush gate state machine ---
-            brush_ok = False
-            tb_bbox = None
-            tb_conf = 0.0
-            tb_method = "none"
-            if tb_pipeline is not None:
-                if brush_gate_state == "SCANNING":
-                    # Run CNN every frame until brush found overlapping a hand
-                    tb_bbox, tb_conf, tb_method = tb_pipeline.process_frame(image)
-                    if tb_bbox is not None and tb_pipeline.is_tracking:
-                        # Check brush bbox overlaps any detected hand
-                        for nrr in not_rotate_rects:
-                            _, _, hx1, hy1, hx2, hy2, _ = nrr
-                            if brush_bbox_overlaps_hand(tb_bbox, hx1, hy1, hx2, hy2):
-                                brush_gate_state = "TRACKING"
-                                recheck_counter = 0
-                                recheck_miss_streak = 0
-                                last_confirmed_bbox = tb_bbox
-                                brush_ok = True
-                                print("[brush-gate] SCANNING → TRACKING (brush in hand)")
-                                break
-                elif brush_gate_state == "TRACKING":
-                    brush_ok = True
-                    recheck_counter += 1
-                    # Periodic re-verify: run CNN every N frames
-                    if recheck_counter >= args.recheck_interval:
-                        recheck_counter = 0
-                        tb_bbox, tb_conf, tb_method = tb_pipeline.process_frame(image)
-                        if tb_bbox is not None:
-                            # Verify still overlaps hand
-                            overlap = False
-                            for nrr in not_rotate_rects:
-                                _, _, hx1, hy1, hx2, hy2, _ = nrr
-                                if brush_bbox_overlaps_hand(tb_bbox, hx1, hy1, hx2, hy2):
-                                    overlap = True
-                                    break
-                            if overlap:
-                                recheck_miss_streak = 0
-                                last_confirmed_bbox = tb_bbox
-                            else:
-                                recheck_miss_streak += 1
-                        else:
-                            recheck_miss_streak += 1
-
-                        if recheck_miss_streak >= args.recheck_miss_limit:
-                            brush_gate_state = "SCANNING"
-                            brush_ok = False
-                            last_confirmed_bbox = None
-                            print("[brush-gate] TRACKING → SCANNING (brush lost)")
-                    else:
-                        # Between re-checks: use last confirmed bbox for display
-                        tb_bbox = last_confirmed_bbox
-                        tb_conf = 0.0  # no fresh CNN score
-                        tb_method = "cached"
-            else:
-                # No CNN pipeline — trust hand landmarks unconditionally
-                brush_ok = True
 
         # ============================================================= HandLandmark
         if len(cropted_rotated_hands_images) > 0:

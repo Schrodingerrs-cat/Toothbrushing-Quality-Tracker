@@ -1,0 +1,9 @@
+                                                                                                                                                  
+                                                                                                                                                                             
+※ recap: Goal: get the 4-zone brush tracker working on the Pi. Restored the original knuckle-vector classifier, trimmed zones to UL/UR/LL/LR everywhere, and generated the   
+  report docx. Next: rsync pi_deploy to the Pi and test all four zones.
+                                                                                                                                                                             
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯  
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts    

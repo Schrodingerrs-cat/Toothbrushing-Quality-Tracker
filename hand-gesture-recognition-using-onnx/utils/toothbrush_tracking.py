@@ -138,46 +138,60 @@ def classify_tooth_zone(landmarks: LandmarksLike) -> Tuple[str, str, str]:
     """
     Map the current hand pose to the tooth zone being brushed.
 
+    Jaw and side come from the *brush axis direction* (unit vector along
+    pinky MCP → index MCP) in image space. This direction is
+    location-invariant — it does not depend on where the hand sits in
+    the frame — and flips cleanly when the wrist pronates to brush
+    lower teeth.
+
     Returns
     -------
     jaw : 'upper' | 'lower' | 'neutral'
-        Derived from tilt_deg.
-        upper  → tilt >  10°
-        lower  → tilt < –10°
-        neutral→ –10° ≤ tilt ≤ 10° (transitioning between jaws)
+        Vertical component of the brush axis unit vector (pixel y down).
+        upper   → ay < -0.30   (brush axis points up)
+        lower   → ay >  0.30   (brush axis points down)
+        neutral → brush axis close to horizontal
 
     side : 'left_molars' | 'right_molars' | 'front'
-        Derived from swing_deg.
-        left_molars  → swing < –25°
-        right_molars → swing >  25°
-        front        → |swing| ≤ 25°
+        Horizontal component of the brush axis. Mirror-view convention:
+        user-left == screen-left.
+        left_molars   → ax < -0.45   (brush axis points left)
+        right_molars  → ax >  0.45   (brush axis points right)
+        front         → brush axis close to vertical
 
     surface : 'outer' | 'inner'
-        Derived from roll_deg.
-        outer → palm roughly faces camera (cheek/lip side of teeth)
-        inner → palm rotated ≈ 90°       (tongue side of teeth)
-
-    Thresholds are starting-point heuristics; calibrate per user.
+        Palm-normal roll, unchanged.
     """
-    tilt_deg, swing_deg, roll_deg = compute_angles(landmarks)
+    lm = as_xyz(landmarks)
+    idx_mcp = lm[_IDX_INDEX_MCP, :2]
+    pin_mcp = lm[_IDX_PINKY_MCP, :2]
 
-    # --- jaw ---
-    if tilt_deg > 10.0:
+    knuckle_vec = idx_mcp - pin_mcp
+    knuckle_len = float(np.linalg.norm(knuckle_vec))
+    if knuckle_len < 1e-3:
+        ax, ay = 0.0, 0.0
+    else:
+        ax = float(knuckle_vec[0]) / knuckle_len
+        ay = float(knuckle_vec[1]) / knuckle_len   # pixel y: positive = down
+
+    # --- jaw (brush axis vertical direction) ---
+    if ay < -0.30:
         jaw = "upper"
-    elif tilt_deg < -10.0:
+    elif ay > 0.30:
         jaw = "lower"
     else:
         jaw = "neutral"
 
-    # --- side ---
-    if swing_deg < -25.0:
+    # --- side (brush axis horizontal direction, mirror-view) ---
+    if ax < -0.45:
         side = "left_molars"
-    elif swing_deg > 25.0:
+    elif ax > 0.45:
         side = "right_molars"
     else:
         side = "front"
 
-    # --- surface: roll folded into 0–180 range for symmetry ---
+    # --- surface: palm-normal roll, folded into 0–180 for symmetry ---
+    _, _, roll_deg = compute_angles(landmarks)
     roll_abs = abs(roll_deg % 180.0)
     surface  = "outer" if (roll_abs < 45.0 or roll_abs > 135.0) else "inner"
 

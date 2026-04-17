@@ -1,0 +1,10 @@
+# Pi Deploy — Raspberry Pi Zero 2W
+# Tested on: Raspberry Pi OS Lite (Bookworm, 64-bit, 2024-11-19)
+# Python 3.11 (ships with Bookworm)
+
+# Core
+numpy>=1.24,<2.0
+opencv-python-headless>=4.8,<5.0
+
+# ONNX inference (hand pipeline + CNN)
+onnxruntime>=1.16,<1.20
