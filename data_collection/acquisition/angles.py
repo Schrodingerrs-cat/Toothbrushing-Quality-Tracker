@@ -1,0 +1,240 @@
+"""Hand-pose angle extraction, hooked to the video stream.
+
+Reuses the palm-detection + hand-landmark ONNX pipeline from
+`pi_deploy/`. We run the heavy palm detector every N frames (cached
+bbox between), and the lightweight landmark model on every frame.
+
+The video recorder calls `enqueue(frame, frame_index, t_unix)` from
+its capture thread; we hand the work off to an internal worker so the
+recorder is never blocked by ONNX inference.
+
+Output: `angles.csv` with three derived angles aimed at brushing
+analysis. Optional `keypoints.csv` dumps all 21 × (x, y, z) per frame.
+"""
+
+from __future__ import annotations
+
+import csv
+import math
+import queue
+import sys
+import threading
+from math import degrees
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from ..config import AnglesConfig, PI_DEPLOY
+from ..utils.clock import now
+
+
+# Pi_deploy modules use absolute-style imports (`from utils.utils import …`)
+# rooted at the pi_deploy folder. Inject it once.
+if str(PI_DEPLOY) not in sys.path:
+    sys.path.insert(0, str(PI_DEPLOY))
+
+
+def _load_pipeline(cfg: AnglesConfig):
+    """Lazy import: don't pay onnxruntime startup cost unless angles run."""
+    from model.palm_detection import PalmDetection  # type: ignore
+    from model.hand_landmark import HandLandmark  # type: ignore
+    from utils.utils import rotate_and_crop_rectangle  # type: ignore
+
+    palm = PalmDetection(
+        model_path=str(cfg.palm_model),
+        score_threshold=cfg.detection_confidence,
+        providers=["CPUExecutionProvider"],
+    )
+    lm = HandLandmark(
+        model_path=str(cfg.landmark_model),
+        providers=["CPUExecutionProvider"],
+    )
+    return palm, lm, rotate_and_crop_rectangle
+
+
+def _compute_angles(landmarks: np.ndarray) -> tuple[float, float, float]:
+    """Three angles useful for brushing analysis, all in degrees.
+
+    landmarks : (21, 3) — image-pixel coords; z is relative depth from
+                MediaPipe's hand model (negative = toward camera).
+
+    Returns
+    -------
+    pitch : angle of (wrist → middle MCP) above the image-X axis.
+            +ve = pointing up, -ve = pointing down. range [-180, 180].
+    roll  : angle of (index MCP → pinky MCP) line. Captures hand roll
+            about the forearm axis. 0° = horizontal across the image.
+    brush_yaw : direction of the (index MCP → index tip) line projected
+            onto the image plane — proxy for which way the brush head
+            is pointed. 0° = right, 90° = up.
+    """
+    wrist = landmarks[0, :2]
+    mid_mcp = landmarks[9, :2]
+    idx_mcp = landmarks[5, :2]
+    pky_mcp = landmarks[17, :2]
+    idx_tip = landmarks[8, :2]
+
+    pitch_v = mid_mcp - wrist
+    roll_v = pky_mcp - idx_mcp
+    brush_v = idx_tip - idx_mcp
+
+    pitch = degrees(math.atan2(-pitch_v[1], pitch_v[0]))   # invert y → screen up
+    roll = degrees(math.atan2(-roll_v[1], roll_v[0]))
+    brush_yaw = degrees(math.atan2(-brush_v[1], brush_v[0]))
+    return pitch, roll, brush_yaw
+
+
+class AnglesExtractor:
+    def __init__(
+        self,
+        cfg: AnglesConfig,
+        out_dir: Path,
+        frame_size: tuple[int, int],
+    ) -> None:
+        self.cfg = cfg
+        self.out_dir = out_dir
+        self.frame_w, self.frame_h = frame_size
+        self.error: Optional[str] = None
+
+        self._palm = None
+        self._lm = None
+        self._rotate_crop = None
+        self._cached_hand = None
+        self._frame_idx_for_cached = -1
+
+        self._csv_fh = None
+        self._csv: Optional[csv.writer] = None
+        self._kp_fh = None
+        self._kp: Optional[csv.writer] = None
+        self._q: "queue.Queue[Optional[tuple[np.ndarray, int, float]]]" = queue.Queue(maxsize=8)
+        self._thread: Optional[threading.Thread] = None
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._latest: Optional[tuple[float, float, float]] = None
+        self.frames_processed = 0
+
+    # -------- public API --------
+
+    def start(self) -> None:
+        try:
+            self._palm, self._lm, self._rotate_crop = _load_pipeline(self.cfg)
+        except Exception as e:
+            self.error = f"hand pipeline load failed: {e}"
+            raise
+
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self._csv_fh = open(self.out_dir / "angles.csv", "w", newline="")
+        self._csv = csv.writer(self._csv_fh)
+        self._csv.writerow(
+            ["t_unix", "frame_index", "wrist_pitch_deg",
+             "wrist_roll_deg", "brush_yaw_deg", "valid"]
+        )
+        if self.cfg.save_keypoints:
+            self._kp_fh = open(self.out_dir / "keypoints.csv", "w", newline="")
+            self._kp = csv.writer(self._kp_fh)
+            header = ["t_unix", "frame_index"]
+            for i in range(21):
+                header += [f"x{i}", f"y{i}", f"z{i}"]
+            self._kp.writerow(header)
+
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="angles", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        # Wake worker even if queue is empty.
+        try:
+            self._q.put_nowait(None)
+        except queue.Full:
+            pass
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+            self._thread = None
+        for fh in (self._csv_fh, self._kp_fh):
+            if fh is not None:
+                fh.close()
+        self._csv_fh = self._kp_fh = None
+        self._csv = self._kp = None
+
+    def enqueue(self, frame: np.ndarray, frame_index: int, t_unix: float) -> None:
+        """Called from the video capture thread. Drops frames if backed up."""
+        try:
+            self._q.put_nowait((frame, frame_index, t_unix))
+        except queue.Full:
+            pass
+
+    def latest(self) -> Optional[tuple[float, float, float]]:
+        with self._lock:
+            return self._latest
+
+    # -------- worker --------
+
+    def _loop(self) -> None:
+        cap_w, cap_h = self.frame_w, self.frame_h
+        wh_ratio = cap_w / max(cap_h, 1)
+        while not self._stop.is_set():
+            item = self._q.get()
+            if item is None:
+                return
+            frame, idx, t = item
+
+            run_palm = (idx % self.cfg.palm_every_n == 0) or self._cached_hand is None
+            if run_palm:
+                try:
+                    hands = self._palm(frame)  # type: ignore[misc]
+                except Exception as e:
+                    self.error = f"palm: {e}"
+                    hands = []
+                self._cached_hand = hands[0] if len(hands) > 0 else None
+                self._frame_idx_for_cached = idx
+
+            if self._cached_hand is None:
+                self._write_invalid(idx, t)
+                continue
+
+            sqn_size, rotation, sqn_cx, sqn_cy = self._cached_hand
+            cx = sqn_cx * cap_w
+            cy = sqn_cy * cap_h
+            w = sqn_size * cap_w
+            h = sqn_size * wh_ratio * cap_h
+            rects = np.asarray([[cx, cy, w, h, math.degrees(rotation)]],
+                               dtype=np.float32)
+            try:
+                crops = self._rotate_crop(  # type: ignore[misc]
+                    image=frame, rects_tmp=rects,
+                    operation_when_cropping_out_of_range="padding",
+                )
+                if not crops or crops[0].size == 0:
+                    self._write_invalid(idx, t)
+                    continue
+                landmarks_list, _ = self._lm(images=crops, rects=rects)  # type: ignore[misc]
+            except Exception as e:
+                self.error = f"landmark: {e}"
+                self._write_invalid(idx, t)
+                continue
+
+            if not landmarks_list:
+                self._write_invalid(idx, t)
+                continue
+
+            lm = np.asarray(landmarks_list[0], dtype=np.float64)
+            pitch, roll, yaw = _compute_angles(lm)
+            with self._lock:
+                self._latest = (pitch, roll, yaw)
+            if self._csv is not None:
+                self._csv.writerow(
+                    [f"{t:.6f}", idx, f"{pitch:.3f}", f"{roll:.3f}",
+                     f"{yaw:.3f}", 1]
+                )
+            if self._kp is not None:
+                row = [f"{t:.6f}", idx]
+                for p in lm:
+                    row += [f"{p[0]:.3f}", f"{p[1]:.3f}", f"{p[2]:.3f}"]
+                self._kp.writerow(row)
+            self.frames_processed += 1
+
+    def _write_invalid(self, idx: int, t: float) -> None:
+        if self._csv is not None:
+            self._csv.writerow([f"{t:.6f}", idx, "", "", "", 0])

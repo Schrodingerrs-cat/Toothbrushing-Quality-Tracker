@@ -1,0 +1,88 @@
+"""Central configuration for the multimodal data-collection prototype.
+
+Keep this small and declarative — anything that changes per-deployment
+(camera index, sample rates, output path) lives here so the UI and the
+acquisition workers stay clean.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PI_DEPLOY = REPO_ROOT / "pi_deploy"
+DEFAULT_OUTPUT_ROOT = REPO_ROOT / "data_collection" / "sessions"
+
+
+@dataclass
+class VideoConfig:
+    device_index: int = 0
+    width: int = 640
+    height: int = 480
+    fps: int = 30
+    codec: str = "mp4v"           # widely available; XVID also fine
+    flip_horizontal: bool = True   # mirror, matches pi_deploy default
+
+
+@dataclass
+class AudioConfig:
+    device_index: int | None = None  # None = system default
+    sample_rate: int = 16000
+    channels: int = 1
+    blocksize: int = 1024
+    dtype: str = "int16"
+
+
+@dataclass
+class ImuConfig:
+    # MbientLab MetaMotion S settings.
+    # Leave mac_address None to scan; set it once known to skip scanning.
+    mac_address: str | None = None
+    scan_seconds: float = 8.0
+    accel_hz: float = 100.0
+    accel_range_g: float = 8.0
+    gyro_hz: float = 100.0
+    gyro_range_dps: float = 1000.0
+
+
+@dataclass
+class AnglesConfig:
+    # Hand-pose pipeline (reuses pi_deploy ONNX models).
+    palm_model: Path = PI_DEPLOY / "model" / "palm_detection" / "palm_detection_full_inf_post_192x192.onnx"
+    landmark_model: Path = PI_DEPLOY / "model" / "hand_landmark" / "hand_landmark_sparse_Nx3x224x224.onnx"
+    detection_confidence: float = 0.6
+    palm_every_n: int = 5            # rerun palm detection every N frames
+    save_keypoints: bool = False     # if True, dump 21x3 per frame too
+
+
+@dataclass
+class ProtocolConfig:
+    # Six brushing regions × 10 s each → 60 s session by default.
+    seconds_per_region: float = 10.0
+    regions: tuple[str, ...] = (
+        "Upper Right (outer)",
+        "Upper Left  (outer)",
+        "Lower Left  (outer)",
+        "Lower Right (outer)",
+        "Front teeth (outer)",
+        "Chewing surfaces",
+    )
+
+
+@dataclass
+class PrivacyConfig:
+    eye_blur_default: bool = False   # opt-in per session
+    blur_kernel: int = 35            # odd; larger = stronger blur
+
+
+@dataclass
+class AppConfig:
+    video: VideoConfig = field(default_factory=VideoConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
+    imu: ImuConfig = field(default_factory=ImuConfig)
+    angles: AnglesConfig = field(default_factory=AnglesConfig)
+    protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
+    privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    output_root: Path = DEFAULT_OUTPUT_ROOT

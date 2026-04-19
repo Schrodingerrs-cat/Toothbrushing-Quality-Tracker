@@ -10,6 +10,7 @@ Public API
 get_wrist_vector(landmarks)      -> np.ndarray (3,)
 get_roll_vector(landmarks)       -> np.ndarray (3,)
 compute_angles(landmarks)        -> (tilt_deg, swing_deg, roll_deg)
+palm_facing(landmarks, handed)   -> ('palm' | 'back', score)
 classify_tooth_zone(landmarks)   -> (jaw, side, surface)
 BrushingMotionClassifier         -> sliding-window motion label
 """
@@ -71,6 +72,49 @@ def get_roll_vector(landmarks: LandmarksLike) -> np.ndarray:
     v_up   = mid_mcp - wrist
     v_side = pin_mcp - wrist
     return cross3(v_up, v_side)
+
+
+# ---------------------------------------------------------------------------
+# Palm vs back-of-hand orientation
+# ---------------------------------------------------------------------------
+
+def palm_facing(
+    landmarks: LandmarksLike,
+    handedness: str = "R",
+) -> Tuple[str, float]:
+    """
+    Decide whether the palm or the back of the hand is facing the camera.
+
+    Uses the signed area of the triangle (wrist, index_mcp, pinky_mcp) in
+    the image plane.  For a right hand in a mirrored selfie frame the index
+    MCP sits left of the pinky MCP when the palm faces the camera, so the
+    signed cross product flips sign between palm-view and back-view.  The
+    sign is inverted for a left hand.
+
+    Parameters
+    ----------
+    landmarks : (21, 2|3) landmarks in image pixel coords.
+    handedness : 'L' or 'R'.  Pass the value already corrected for any
+        horizontal image flip (same string rendered on the HUD).
+
+    Returns
+    -------
+    (label, score) : ('palm' | 'back', float)
+        ``score`` is the absolute signed-area magnitude normalised by the
+        squared hand length — useful as a confidence / gate to ignore
+        ambiguous edge-on frames.
+    """
+    lm = as_xyz(landmarks)[:, :2]
+    v_idx = lm[_IDX_INDEX_MCP] - lm[_IDX_WRIST]
+    v_pky = lm[_IDX_PINKY_MCP] - lm[_IDX_WRIST]
+    cross_z = float(v_idx[0] * v_pky[1] - v_idx[1] * v_pky[0])
+
+    hand_len_sq = float(np.sum((lm[_IDX_MIDDLE_MCP] - lm[_IDX_WRIST]) ** 2))
+    score = abs(cross_z) / hand_len_sq if hand_len_sq > 1e-6 else 0.0
+
+    sign = 1.0 if handedness == "R" else -1.0
+    oriented = cross_z * sign
+    return ("palm" if oriented > 0.0 else "back"), score
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,158 @@
+"""USB microphone capture → WAV + per-block timestamp CSV.
+
+Uses sounddevice (PortAudio) because:
+  * works on Linux/macOS/Windows without the libportaudio header dance
+    that pyaudio sometimes needs
+  * integer dtype (int16) means we can stream straight to a PCM WAV via
+    soundfile without resampling
+
+The audio callback runs on PortAudio's thread. We append the block to
+the WAV writer and timestamp `(block_index, t_unix)` for cross-modality
+alignment. Block-rate is sample_rate / blocksize (e.g. 16k/1024 ≈ 15.6 Hz),
+which is plenty for alignment — the WAV itself has sample-perfect
+timing within a block.
+"""
+
+from __future__ import annotations
+
+import csv
+import queue
+import threading
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+
+from ..config import AudioConfig
+from ..utils.clock import now
+
+
+class AudioRecorder:
+    def __init__(self, cfg: AudioConfig, out_dir: Path) -> None:
+        self.cfg = cfg
+        self.out_dir = out_dir
+        self.error: Optional[str] = None
+
+        self._stream = None
+        self._wav = None
+        self._csv_fh = None
+        self._csv: Optional[csv.writer] = None
+        self._level = 0.0  # 0..1 RMS, for the UI VU meter
+        self._level_lock = threading.Lock()
+        self._block_index = 0
+        self._writer_thread: Optional[threading.Thread] = None
+        self._q: "queue.Queue[Optional[tuple[np.ndarray, float]]]" = queue.Queue(maxsize=64)
+
+    # -------- device check --------
+
+    def list_devices(self) -> list[str]:
+        import sounddevice as sd  # local import: keep startup fast
+        return [f"{i}: {d['name']}" for i, d in enumerate(sd.query_devices())
+                if d["max_input_channels"] > 0]
+
+    def probe(self) -> bool:
+        """Open + close the stream once to confirm the device works."""
+        try:
+            import sounddevice as sd
+            with sd.InputStream(
+                device=self.cfg.device_index,
+                samplerate=self.cfg.sample_rate,
+                channels=self.cfg.channels,
+                dtype=self.cfg.dtype,
+                blocksize=self.cfg.blocksize,
+            ):
+                pass
+            return True
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+    def level(self) -> float:
+        with self._level_lock:
+            return self._level
+
+    # -------- record --------
+
+    def start(self) -> None:
+        import sounddevice as sd
+        import soundfile as sf
+
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        self._wav = sf.SoundFile(
+            str(self.out_dir / "audio.wav"),
+            mode="w",
+            samplerate=self.cfg.sample_rate,
+            channels=self.cfg.channels,
+            subtype="PCM_16",
+        )
+        self._csv_fh = open(self.out_dir / "audio.csv", "w", newline="")
+        self._csv = csv.writer(self._csv_fh)
+        self._csv.writerow(["block_index", "t_unix", "samples"])
+        self._block_index = 0
+
+        # Disk writer runs on a worker thread so the PortAudio callback never
+        # blocks on IO.
+        self._writer_thread = threading.Thread(
+            target=self._drain, name="audio-writer", daemon=True
+        )
+        self._writer_thread.start()
+
+        self._stream = sd.InputStream(
+            device=self.cfg.device_index,
+            samplerate=self.cfg.sample_rate,
+            channels=self.cfg.channels,
+            dtype=self.cfg.dtype,
+            blocksize=self.cfg.blocksize,
+            callback=self._cb,
+        )
+        self._stream.start()
+
+    def stop(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.stop()
+                self._stream.close()
+            finally:
+                self._stream = None
+        # Tell drainer to exit and flush.
+        self._q.put(None)
+        if self._writer_thread is not None:
+            self._writer_thread.join(timeout=3.0)
+            self._writer_thread = None
+        if self._wav is not None:
+            self._wav.close()
+            self._wav = None
+        if self._csv_fh is not None:
+            self._csv_fh.close()
+            self._csv_fh = None
+            self._csv = None
+
+    # -------- internals --------
+
+    def _cb(self, indata, frames, time_info, status):
+        if status:
+            self.error = str(status)
+        # Compute level on a downsampled copy — keeps the PA thread cheap.
+        # int16 → float32 in [-1, 1] for RMS.
+        sample = indata[::4].astype(np.float32) / 32768.0
+        rms = float(np.sqrt(np.mean(sample * sample) + 1e-12))
+        with self._level_lock:
+            # Smooth a touch so the meter doesn't strobe.
+            self._level = 0.6 * self._level + 0.4 * min(1.0, rms * 4.0)
+        try:
+            self._q.put_nowait((indata.copy(), now()))
+        except queue.Full:
+            # Drop a block rather than block PortAudio. Should be rare.
+            pass
+
+    def _drain(self) -> None:
+        while True:
+            item = self._q.get()
+            if item is None:
+                return
+            block, t = item
+            if self._wav is None or self._csv is None:
+                continue
+            self._wav.write(block)
+            self._csv.writerow([self._block_index, f"{t:.6f}", len(block)])
+            self._block_index += 1

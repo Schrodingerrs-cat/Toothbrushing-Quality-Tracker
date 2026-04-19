@@ -42,6 +42,7 @@ from utils.toothbrush_tracking import (
     GripClassifier,
     HandMotionTracker,
     classify_tooth_zone,
+    palm_facing,
 )
 from utils.brushing_session import BrushingSession, IDLE_TIMEOUT_S, CANONICAL_ZONES
 from utils.hud import compose_pi_frame, make_report_image
@@ -236,8 +237,13 @@ def main():
     brush_estimators = {}
     hand_motion_trackers = {}
     grip_classifiers = {}
-    # Rolling window used to majority-smooth raw per-frame zone labels.
+    # Rolling windows for majority-smoothing raw per-frame labels.
     zone_smooth_window = 15
+    palm_histories = {}
+    palm_smooth_window = 9
+    # Minimum normalised |cross| to trust a palm/back reading.
+    # Below this the hand is roughly edge-on and the sign flips randomly.
+    palm_score_gate = 0.15
 
     # --- v3 tracking pipeline ---
     tb_pipeline = None
@@ -419,6 +425,7 @@ def main():
             brush_estimators.clear()
             hand_motion_trackers.clear()
             grip_classifiers.clear()
+            palm_histories.clear()
             idle_s = time.monotonic() - last_hand_time
             if idle_s >= IDLE_TIMEOUT_S and not session_ended:
                 report = session.end()
@@ -539,6 +546,22 @@ def main():
                 smoothed_zone = (jaw_side[0], jaw_side[1], "outer")
                 zone_str = f'{smoothed_zone[0]} {smoothed_zone[1]}'
 
+                # Palm vs back-of-hand → brush side (palm=LEFT, back=RIGHT).
+                # Only append confident readings so edge-on frames don't
+                # pollute the majority vote.
+                palm_label, palm_score = palm_facing(lm_float, handedness)
+                ph = palm_histories.setdefault(
+                    trackid, deque(maxlen=palm_smooth_window)
+                )
+                if palm_score >= palm_score_gate:
+                    ph.append(palm_label)
+                if ph:
+                    smoothed_palm, _ = Counter(ph).most_common(1)[0]
+                    brush_side = 'L' if smoothed_palm == 'palm' else 'R'
+                else:
+                    smoothed_palm = '?'
+                    brush_side = '?'
+
                 if args.debug_zone:
                     lm2d = lm_float[:, :2]
                     hand_len = float(np.linalg.norm(lm2d[9] - lm2d[0]))
@@ -567,6 +590,13 @@ def main():
                     cv.putText(debug_image, f'{zone_str}',
                                (text_x, tb_y+28), cv.FONT_HERSHEY_SIMPLEX, 0.35,
                                (0,200,255), 1, cv.LINE_AA)
+                    side_color = ((120, 220, 80) if brush_side == 'L'
+                                  else (80, 180, 255) if brush_side == 'R'
+                                  else (160, 160, 160))
+                    cv.putText(debug_image,
+                               f'brush:{brush_side} ({smoothed_palm})',
+                               (text_x, tb_y+42), cv.FONT_HERSHEY_SIMPLEX, 0.35,
+                               side_color, 1, cv.LINE_AA)
 
                 # Brush position estimation
                 bpe = brush_estimators.setdefault(

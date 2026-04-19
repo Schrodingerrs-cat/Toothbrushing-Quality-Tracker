@@ -1,0 +1,25 @@
+# Multimodal toothbrushing data-collection prototype.
+# Tested on Python 3.10 / Linux. Most components are optional: missing
+# hardware (IMU, mic) is tolerated with a clear UI warning.
+
+# UI
+PyQt5>=5.15
+
+# Vision / video
+opencv-python>=4.8
+numpy>=1.24
+
+# Audio (sounddevice + soundfile is more portable than pyaudio)
+sounddevice>=0.4.6
+soundfile>=0.12
+
+# Hand pipeline (reuses pi_deploy ONNX models)
+onnxruntime>=1.16
+
+# IMU — MbientLab MetaMotion S over BLE
+# Install separately if missing; UI degrades gracefully without it.
+metawear>=1.0.2 ; platform_system != "Darwin"
+
+# Optional: nicer face/eye detection for blur (falls back to OpenCV Haar
+# cascade if mediapipe is not installed).
+mediapipe>=0.10 ; python_version < "3.12"
