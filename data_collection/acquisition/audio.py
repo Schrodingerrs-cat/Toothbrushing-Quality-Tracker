@@ -45,10 +45,24 @@ class AudioRecorder:
 
     # -------- device check --------
 
-    def list_devices(self) -> list[str]:
-        import sounddevice as sd  # local import: keep startup fast
-        return [f"{i}: {d['name']}" for i, d in enumerate(sd.query_devices())
-                if d["max_input_channels"] > 0]
+    @staticmethod
+    def list_devices() -> list[tuple[int, str]]:
+        """List available input devices as (index, name) pairs."""
+        try:
+            import sounddevice as sd  # local import: keep startup fast
+        except Exception:
+            return []
+        try:
+            return [(i, d["name"]) for i, d in enumerate(sd.query_devices())
+                    if d["max_input_channels"] > 0]
+        except Exception:
+            return []
+
+    def set_device(self, index: int | None) -> None:
+        """Update the input device index. Only valid while not streaming."""
+        if self._stream is not None:
+            return
+        self.cfg.device_index = index
 
     def probe(self) -> bool:
         """Open + close the stream once to confirm the device works."""

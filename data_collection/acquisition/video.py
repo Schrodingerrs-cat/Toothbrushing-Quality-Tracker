@@ -59,6 +59,53 @@ class VideoRecorder:
 
     # -------- public API used by the UI / runner --------
 
+    @staticmethod
+    def list_devices() -> list[tuple[int, str]]:
+        """List capture cameras as (index, friendly_name).
+
+        On Linux we read `/sys/class/video4linux/videoN/name` — fast and
+        gives a nice label. Some webcams expose several sub-device nodes
+        with the same name (capture + metadata); we keep the lowest index
+        per name. On non-Linux we fall back to probing indices 0..9.
+        """
+        from pathlib import Path as _Path
+        sysfs = _Path("/sys/class/video4linux")
+        if sysfs.exists():
+            by_name: dict[str, int] = {}
+            for p in sorted(sysfs.glob("video*")):
+                try:
+                    idx = int(p.name.replace("video", ""))
+                except ValueError:
+                    continue
+                name_path = p / "name"
+                name = name_path.read_text().strip() if name_path.exists() else f"video{idx}"
+                if name not in by_name or idx < by_name[name]:
+                    by_name[name] = idx
+            return sorted(((i, n) for n, i in by_name.items()), key=lambda t: t[0])
+        # Fallback for macOS / Windows: probe a small range.
+        devices: list[tuple[int, str]] = []
+        for i in range(10):
+            cap = cv.VideoCapture(i)
+            try:
+                if cap.isOpened():
+                    devices.append((i, f"Camera {i}"))
+            finally:
+                cap.release()
+        return devices
+
+    def set_device(self, index: int) -> None:
+        """Switch to a different camera. Only valid while not recording."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        if self._cap is not None:
+            try:
+                self._cap.release()
+            except Exception:
+                pass
+            self._cap = None
+        self.cfg.device_index = index
+        self.open_preview()
+
     def open_preview(self) -> bool:
         """Open the camera without starting recording. For device-check."""
         self._cap = cv.VideoCapture(self.cfg.device_index)

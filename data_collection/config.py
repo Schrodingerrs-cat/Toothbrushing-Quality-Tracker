@@ -57,18 +57,22 @@ class AnglesConfig:
     save_keypoints: bool = False     # if True, dump 21x3 per frame too
 
 
+# Canonical 4-quadrant labels. Keep in sync with ui.labeled_session and
+# any post-processing scripts that expect these as ground-truth labels.
+QUADRANTS: tuple[tuple[str, str], ...] = (
+    ("upper_left",  "Upper Left"),
+    ("upper_right", "Upper Right"),
+    ("lower_left",  "Lower Left"),
+    ("lower_right", "Lower Right"),
+)
+
+
 @dataclass
 class ProtocolConfig:
-    # Six brushing regions × 10 s each → 60 s session by default.
+    # Default brushing window length per quadrant. The user controls the
+    # order; they can repeat a quadrant or stop early.
     seconds_per_region: float = 10.0
-    regions: tuple[str, ...] = (
-        "Upper Right (outer)",
-        "Upper Left  (outer)",
-        "Lower Left  (outer)",
-        "Lower Right (outer)",
-        "Front teeth (outer)",
-        "Chewing surfaces",
-    )
+    countdown_seconds: int = 3      # 3-2-1 lead-in before each window
 
 
 @dataclass

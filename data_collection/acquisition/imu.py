@@ -18,11 +18,18 @@ to do right (each costs an evening if you skip it):
 Graceful degradation: if `metawear` isn't installed or no device is
 found, the recorder reports `available()` False and the rest of the
 pipeline carries on without it.
+
+Orientation: roll/pitch are derived from the accelerometer each sample
+(gravity vector). Yaw is integrated from gyro_z and reset to 0 at
+session start — it WILL drift over a long session, treat as a coarse
+hint, not absolute heading. The raw 6-axis values are always in the
+CSV so post-processing can recompute orientation with a proper filter.
 """
 
 from __future__ import annotations
 
 import csv
+import math
 import threading
 from pathlib import Path
 from typing import Optional
@@ -31,12 +38,15 @@ from ..config import ImuConfig
 from ..utils.clock import now
 
 
+_IMPORT_ERROR: Optional[str] = None
+
+
 def _try_import():
+    global _IMPORT_ERROR
     try:
         from mbientlab.metawear import MetaWear, libmetawear, parse_value  # type: ignore
         from mbientlab.metawear.cbindings import (  # type: ignore
             FnVoid_VoidP_DataP, FnVoid_VoidP_VoidP_Int,
-            AccBoschGyro, AccBoschAccelerationConfig,
         )
         from mbientlab.warble import BleScanner  # type: ignore
         return {
@@ -47,7 +57,8 @@ def _try_import():
             "FnVoid_VoidP_VoidP_Int": FnVoid_VoidP_VoidP_Int,
             "BleScanner": BleScanner,
         }
-    except Exception:
+    except Exception as e:
+        _IMPORT_ERROR = f"{type(e).__name__}: {e}"
         return None
 
 
@@ -67,7 +78,11 @@ class ImuRecorder:
         self._cb_ref = None              # MUST stay alive (see module docstring)
         self._processor_ref = None
         self._lock = threading.Lock()
+        # 6-axis raw + 3-axis derived orientation (roll, pitch, yaw deg).
         self._latest: tuple[float, float, float, float, float, float] = (0,) * 6
+        self._orientation: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self._yaw_deg = 0.0
+        self._last_gyro_t: Optional[float] = None
 
     # -------- query --------
 
@@ -78,12 +93,24 @@ class ImuRecorder:
         with self._lock:
             return self._latest
 
+    def orientation(self) -> tuple[float, float, float]:
+        """Latest (roll, pitch, yaw) in degrees. Yaw drifts; treat as coarse."""
+        with self._lock:
+            return self._orientation
+
+    def reset_yaw(self) -> None:
+        with self._lock:
+            self._yaw_deg = 0.0
+            self._last_gyro_t = None
+            r, p, _ = self._orientation
+            self._orientation = (r, p, 0.0)
+
     # -------- device check --------
 
     def scan(self, seconds: Optional[float] = None) -> Optional[str]:
         """Return the MAC of the first MetaWear device seen, or None."""
         if not self.available():
-            self.error = "metawear SDK not installed"
+            self.error = f"metawear SDK import failed ({_IMPORT_ERROR or 'not installed'})"
             return None
         sdk = self._sdk
         BleScanner = sdk["BleScanner"]
@@ -105,7 +132,7 @@ class ImuRecorder:
     def probe(self) -> bool:
         """Connect, read battery, disconnect. Used by the device-check button."""
         if not self.available():
-            self.error = "metawear SDK not installed"
+            self.error = f"metawear SDK import failed ({_IMPORT_ERROR or 'not installed'})"
             return False
         mac = self.cfg.mac_address or self.scan()
         if mac is None:
@@ -137,8 +164,10 @@ class ImuRecorder:
         self._csv = csv.writer(self._csv_fh)
         self._csv.writerow(
             ["t_unix", "epoch_ms", "ax_g", "ay_g", "az_g",
-             "gx_dps", "gy_dps", "gz_dps", "sensor"]
+             "gx_dps", "gy_dps", "gz_dps",
+             "roll_deg", "pitch_deg", "yaw_deg", "sensor"]
         )
+        self.reset_yaw()
 
         MetaWear = sdk["MetaWear"]
         libmw = sdk["libmetawear"]
@@ -171,8 +200,36 @@ class ImuRecorder:
             def _cb(ctx, data):
                 v = parse_value(data)
                 t = now()
+                with self._lock:
+                    ax, ay, az, gx, gy, gz = self._latest
+                    if tag == "acc":
+                        ax, ay, az = float(v.x), float(v.y), float(v.z)
+                        # Roll/pitch from gravity. atan2 keeps sign + handles
+                        # near-zero az without NaN. Outputs degrees.
+                        roll = math.degrees(math.atan2(ay, az))
+                        pitch = math.degrees(math.atan2(
+                            -ax, math.sqrt(ay * ay + az * az) + 1e-9
+                        ))
+                        _, _, yaw = self._orientation
+                        self._orientation = (roll, pitch, yaw)
+                    else:
+                        gx, gy, gz = float(v.x), float(v.y), float(v.z)
+                        # Integrate gyro_z for yaw. Drifts — see module docstring.
+                        if self._last_gyro_t is not None:
+                            dt = max(0.0, min(0.5, t - self._last_gyro_t))
+                            self._yaw_deg += gz * dt
+                        self._last_gyro_t = t
+                        roll, pitch, _ = self._orientation
+                        self._orientation = (roll, pitch, self._yaw_deg)
+                    self._latest = (ax, ay, az, gx, gy, gz)
+                    self.last_sample_t = t
+                    self.sample_count += 1
+                    roll_o, pitch_o, yaw_o = self._orientation
+
                 row = [f"{t:.6f}", data.contents.epoch,
-                       0, 0, 0, 0, 0, 0, tag]
+                       0, 0, 0, 0, 0, 0,
+                       f"{roll_o:.3f}", f"{pitch_o:.3f}", f"{yaw_o:.3f}",
+                       tag]
                 if tag == "acc":
                     row[2], row[3], row[4] = float(v.x), float(v.y), float(v.z)
                 else:
@@ -182,15 +239,6 @@ class ImuRecorder:
                         self._csv.writerow(row)
                     except Exception:
                         pass
-                with self._lock:
-                    ax, ay, az, gx, gy, gz = self._latest
-                    if tag == "acc":
-                        ax, ay, az = float(v.x), float(v.y), float(v.z)
-                    else:
-                        gx, gy, gz = float(v.x), float(v.y), float(v.z)
-                    self._latest = (ax, ay, az, gx, gy, gz)
-                    self.last_sample_t = t
-                    self.sample_count += 1
             return _cb
 
         # NB: keep the Python refs alive on self — see module docstring.

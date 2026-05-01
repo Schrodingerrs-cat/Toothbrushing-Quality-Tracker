@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from ..config import AppConfig
+from ..config import AppConfig, QUADRANTS
 from ..utils.clock import iso_now, now, session_stamp
 
 
@@ -140,5 +140,6 @@ def _config_summary(cfg: AppConfig) -> dict:
                    "palm_every_n": cfg.angles.palm_every_n,
                    "save_keypoints": cfg.angles.save_keypoints},
         "protocol": {"seconds_per_region": cfg.protocol.seconds_per_region,
-                     "regions": list(cfg.protocol.regions)},
+                     "countdown_seconds": cfg.protocol.countdown_seconds,
+                     "quadrants": [k for k, _ in QUADRANTS]},
     }

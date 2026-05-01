@@ -112,17 +112,55 @@ class AnglesExtractor:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._latest: Optional[tuple[float, float, float]] = None
+        self._latest_landmarks: Optional[np.ndarray] = None
+        self._latest_landmarks_t: float = 0.0
         self.frames_processed = 0
+        self._write_csv = True
 
     # -------- public API --------
 
-    def start(self) -> None:
+    def start(self, write_csv: bool = True) -> None:
+        """Load models + start the worker thread.
+
+        write_csv=False is for the device-check preview: we still detect
+        and surface landmarks, but no files are opened.
+        """
         try:
             self._palm, self._lm, self._rotate_crop = _load_pipeline(self.cfg)
         except Exception as e:
             self.error = f"hand pipeline load failed: {e}"
             raise
 
+        self._write_csv = write_csv
+        if write_csv:
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            self._csv_fh = open(self.out_dir / "angles.csv", "w", newline="")
+            self._csv = csv.writer(self._csv_fh)
+            self._csv.writerow(
+                ["t_unix", "frame_index", "wrist_pitch_deg",
+                 "wrist_roll_deg", "brush_yaw_deg", "valid"]
+            )
+            if self.cfg.save_keypoints:
+                self._kp_fh = open(self.out_dir / "keypoints.csv", "w", newline="")
+                self._kp = csv.writer(self._kp_fh)
+                header = ["t_unix", "frame_index"]
+                for i in range(21):
+                    header += [f"x{i}", f"y{i}", f"z{i}"]
+                self._kp.writerow(header)
+
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, name="angles", daemon=True)
+        self._thread.start()
+
+    def begin_recording(self) -> None:
+        """Switch a preview-mode extractor into write-to-disk mode.
+
+        Models stay loaded, the worker thread keeps running. Used when
+        the operator finishes the device-check page and starts the
+        labeled session — no need to reload the ONNX models.
+        """
+        if self._write_csv or self._thread is None:
+            return
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._csv_fh = open(self.out_dir / "angles.csv", "w", newline="")
         self._csv = csv.writer(self._csv_fh)
@@ -137,10 +175,11 @@ class AnglesExtractor:
             for i in range(21):
                 header += [f"x{i}", f"y{i}", f"z{i}"]
             self._kp.writerow(header)
+        self._write_csv = True
 
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._loop, name="angles", daemon=True)
-        self._thread.start()
+    def set_out_dir(self, out_dir: Path) -> None:
+        """Repoint the output dir; only effective before begin_recording."""
+        self.out_dir = out_dir
 
     def stop(self) -> None:
         self._stop.set()
@@ -169,6 +208,19 @@ class AnglesExtractor:
         with self._lock:
             return self._latest
 
+    def latest_landmarks(self, max_age_s: float = 0.5) -> Optional[np.ndarray]:
+        """21x3 landmark array in image-pixel coords, or None if stale/missing.
+
+        Used by the live overlay so the operator can verify the ONNX
+        pipeline is actually picking up their hand.
+        """
+        with self._lock:
+            if self._latest_landmarks is None:
+                return None
+            if (now() - self._latest_landmarks_t) > max_age_s:
+                return None
+            return self._latest_landmarks.copy()
+
     # -------- worker --------
 
     def _loop(self) -> None:
@@ -178,63 +230,90 @@ class AnglesExtractor:
             item = self._q.get()
             if item is None:
                 return
-            frame, idx, t = item
-
-            run_palm = (idx % self.cfg.palm_every_n == 0) or self._cached_hand is None
-            if run_palm:
-                try:
-                    hands = self._palm(frame)  # type: ignore[misc]
-                except Exception as e:
-                    self.error = f"palm: {e}"
-                    hands = []
-                self._cached_hand = hands[0] if len(hands) > 0 else None
-                self._frame_idx_for_cached = idx
-
-            if self._cached_hand is None:
-                self._write_invalid(idx, t)
-                continue
-
-            sqn_size, rotation, sqn_cx, sqn_cy = self._cached_hand
-            cx = sqn_cx * cap_w
-            cy = sqn_cy * cap_h
-            w = sqn_size * cap_w
-            h = sqn_size * wh_ratio * cap_h
-            rects = np.asarray([[cx, cy, w, h, math.degrees(rotation)]],
-                               dtype=np.float32)
             try:
-                crops = self._rotate_crop(  # type: ignore[misc]
-                    image=frame, rects_tmp=rects,
-                    operation_when_cropping_out_of_range="padding",
-                )
-                if not crops or crops[0].size == 0:
-                    self._write_invalid(idx, t)
-                    continue
-                landmarks_list, _ = self._lm(images=crops, rects=rects)  # type: ignore[misc]
+                self._process_one(item, cap_w, cap_h, wh_ratio)
             except Exception as e:
-                self.error = f"landmark: {e}"
-                self._write_invalid(idx, t)
-                continue
+                # An unexpected error in one frame must NOT kill the
+                # worker — that would leave the device-check page hung
+                # waiting for landmarks that will never arrive.
+                self.error = f"angles loop: {type(e).__name__}: {e}"
+                try:
+                    self._write_invalid(item[1], item[2])
+                except Exception:
+                    pass
 
-            if not landmarks_list:
-                self._write_invalid(idx, t)
-                continue
+    def _process_one(
+        self,
+        item: tuple,
+        cap_w: int,
+        cap_h: int,
+        wh_ratio: float,
+    ) -> None:
+        frame, idx, t = item
+        run_palm = (idx % self.cfg.palm_every_n == 0) or self._cached_hand is None
+        if run_palm:
+            try:
+                hands = self._palm(frame)  # type: ignore[misc]
+            except Exception as e:
+                self.error = f"palm: {e}"
+                hands = []
+            self._cached_hand = hands[0] if len(hands) > 0 else None
+            self._frame_idx_for_cached = idx
 
-            lm = np.asarray(landmarks_list[0], dtype=np.float64)
-            pitch, roll, yaw = _compute_angles(lm)
-            with self._lock:
-                self._latest = (pitch, roll, yaw)
-            if self._csv is not None:
-                self._csv.writerow(
-                    [f"{t:.6f}", idx, f"{pitch:.3f}", f"{roll:.3f}",
-                     f"{yaw:.3f}", 1]
-                )
-            if self._kp is not None:
-                row = [f"{t:.6f}", idx]
-                for p in lm:
-                    row += [f"{p[0]:.3f}", f"{p[1]:.3f}", f"{p[2]:.3f}"]
-                self._kp.writerow(row)
-            self.frames_processed += 1
+        if self._cached_hand is None:
+            self._write_invalid(idx, t)
+            return
+
+        sqn_size, rotation, sqn_cx, sqn_cy = self._cached_hand
+        cx = sqn_cx * cap_w
+        cy = sqn_cy * cap_h
+        w = sqn_size * cap_w
+        h = sqn_size * wh_ratio * cap_h
+        rects = np.asarray([[cx, cy, w, h, math.degrees(rotation)]],
+                           dtype=np.float32)
+        try:
+            crops = self._rotate_crop(  # type: ignore[misc]
+                image=frame, rects_tmp=rects,
+                operation_when_cropping_out_of_range="padding",
+            )
+            # `crops` may be a list or a numpy array depending on the
+            # pi_deploy version — use len() instead of truthiness so a
+            # multi-element ndarray doesn't raise ValueError.
+            if crops is None or len(crops) == 0 or crops[0].size == 0:
+                self._write_invalid(idx, t)
+                return
+            landmarks_list, _ = self._lm(images=crops, rects=rects)  # type: ignore[misc]
+        except Exception as e:
+            self.error = f"landmark: {e}"
+            self._write_invalid(idx, t)
+            return
+
+        # Same trap as above: HandLandmark returns a numpy array of
+        # shape (N, 21, 3); `not landmarks_list` raises when N > 1.
+        if landmarks_list is None or len(landmarks_list) == 0:
+            self._write_invalid(idx, t)
+            return
+
+        lm = np.asarray(landmarks_list[0], dtype=np.float64)
+        pitch, roll, yaw = _compute_angles(lm)
+        with self._lock:
+            self._latest = (pitch, roll, yaw)
+            self._latest_landmarks = lm
+            self._latest_landmarks_t = t
+        if self._csv is not None:
+            self._csv.writerow(
+                [f"{t:.6f}", idx, f"{pitch:.3f}", f"{roll:.3f}",
+                 f"{yaw:.3f}", 1]
+            )
+        if self._kp is not None:
+            row = [f"{t:.6f}", idx]
+            for p in lm:
+                row += [f"{p[0]:.3f}", f"{p[1]:.3f}", f"{p[2]:.3f}"]
+            self._kp.writerow(row)
+        self.frames_processed += 1
 
     def _write_invalid(self, idx: int, t: float) -> None:
+        with self._lock:
+            self._latest_landmarks = None
         if self._csv is not None:
             self._csv.writerow([f"{t:.6f}", idx, "", "", "", 0])

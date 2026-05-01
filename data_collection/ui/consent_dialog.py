@@ -1,7 +1,10 @@
-"""Consent + participant-info dialog. Must be accepted before recording.
+"""Brief consent attestation + participant ID + clear instructions.
 
-Returns the participant ID (string) and an `eye_blur` bool. Cancel/close
-returns None — the caller should exit cleanly when that happens.
+One screen, one click. The detailed information sheet is handed to the
+participant on paper before they sit down — this dialog only captures
+the click-through attestation, the participant ID, and the eye-blur
+preference, and sets expectations for what the next ~90 seconds look
+like.
 """
 
 from __future__ import annotations
@@ -12,37 +15,35 @@ from typing import Optional
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QCheckBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QLineEdit,
-    QTextEdit, QVBoxLayout,
+    QVBoxLayout,
 )
 
 
-CONSENT_TEXT = """\
-You are participating in a multimodal toothbrushing data-collection
-session for a research prototype.
+CONSENT_TEXT = (
+    "By continuing, you consent to providing data for multi-modal "
+    "toothbrush data collection."
+)
 
-What we will record while you brush:
-  • Video of you brushing (USB camera in front of you)
-  • Audio (USB microphone)
-  • Wrist motion (wearable IMU on your dominant wrist)
-  • Hand-pose angles, computed from the camera
+INSTRUCTIONS_HTML = """
+<div style="font-size:14px; color:#dddddd; line-height:1.6;">
+  <p style="font-size:15px; font-weight:600; color:#f0f0f0; margin:0 0 6px 0;">
+    What happens next
+  </p>
+  <ol style="margin:0 0 14px 18px; padding:0;">
+    <li>Quick check that the camera, microphone, and IMU are working.</li>
+    <li>Pick a quadrant of your mouth on the screen and brush it for ~10 s.</li>
+    <li>Repeat for the other three quadrants — <i>you control the pacing.</i></li>
+  </ol>
 
-What is stored on disk:
-  • A folder per session, identified by the participant ID below
-  • No name, age, or contact details are recorded by this software
-  • If you tick "Blur eyes in video", eyes are blurred BEFORE the
-    video is written. There is no raw, unblurred copy.
-
-Instructions during the session:
-  1. Use ONLY the provided camera, microphone, and IMU.
-  2. Make sure all three devices show a green "Connected" indicator
-     before you press Start.
-  3. Follow the on-screen brushing prompts. Each region lasts about
-     ten seconds.
-  4. Stay in the camera view for the full session.
-  5. After the session ends, place the IMU back on its charger.
-
-You may stop the session at any time by pressing Stop. Recorded data
-will be retained unless you ask the researcher to delete it.
+  <p style="font-size:15px; font-weight:600; color:#f0f0f0; margin:0 0 6px 0;">
+    While brushing
+  </p>
+  <ul style="margin:0 0 0 18px; padding:0;">
+    <li>Hold the IMU-equipped toothbrush in your usual hand.</li>
+    <li>Stay roughly centred in the camera frame so the hand pipeline can see you.</li>
+    <li>Brush normally — no special technique needed.</li>
+  </ul>
+</div>
 """
 
 
@@ -56,44 +57,80 @@ class ConsentResult:
 class ConsentDialog(QDialog):
     def __init__(self, eye_blur_default: bool = False, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Consent and participant info")
-        self.setMinimumSize(640, 560)
+        self.setWindowTitle("Toothbrushing Data Collection")
+        self.setMinimumSize(580, 520)
+        self.setStyleSheet(
+            "QDialog { background: #0e0e0e; } "
+            "QLabel { color: #e8e8e8; }"
+        )
         self._result: Optional[ConsentResult] = None
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(28, 28, 28, 24)
+        layout.setSpacing(16)
 
-        title = QLabel("Please read the consent text below before continuing.")
-        title.setStyleSheet("font-weight: bold; font-size: 14px;")
+        title = QLabel("Toothbrushing Data Collection")
+        title.setStyleSheet("font-size: 22px; font-weight: 700; color: #ffffff;")
         layout.addWidget(title)
 
-        body = QTextEdit()
-        body.setReadOnly(True)
-        body.setPlainText(CONSENT_TEXT)
-        layout.addWidget(body, stretch=1)
+        consent = QLabel(CONSENT_TEXT)
+        consent.setWordWrap(True)
+        consent.setStyleSheet("font-size: 14px; color: #cccccc;")
+        layout.addWidget(consent)
+
+        instructions = QLabel(INSTRUCTIONS_HTML)
+        instructions.setTextFormat(Qt.RichText)
+        instructions.setWordWrap(True)
+        instructions.setStyleSheet(
+            "background: #161616; border: 1px solid #262626; "
+            "border-radius: 8px; padding: 14px;"
+        )
+        layout.addWidget(instructions)
+
+        layout.addStretch(1)
 
         # Participant ID
         pid_row = QHBoxLayout()
-        pid_row.addWidget(QLabel("Participant ID:"))
+        pid_label = QLabel("Participant ID:")
+        pid_label.setStyleSheet("font-size: 14px;")
+        pid_row.addWidget(pid_label)
         self._pid = QLineEdit()
         self._pid.setPlaceholderText("e.g. P01")
+        self._pid.setStyleSheet(
+            "background: #1a1a1a; color: #f0f0f0; "
+            "border: 1px solid #333; border-radius: 4px; "
+            "padding: 6px; font-size: 14px;"
+        )
         pid_row.addWidget(self._pid, stretch=1)
         layout.addLayout(pid_row)
 
-        # Eye blur toggle
         self._blur = QCheckBox("Blur eyes in recorded video (recommended)")
         self._blur.setChecked(eye_blur_default)
+        self._blur.setStyleSheet("font-size: 13px; color: #cccccc;")
         layout.addWidget(self._blur)
 
         # Accept / cancel
         buttons = QDialogButtonBox()
-        self._accept_btn = buttons.addButton("I consent — continue",
-                                             QDialogButtonBox.AcceptRole)
-        buttons.addButton("Cancel", QDialogButtonBox.RejectRole)
+        self._accept_btn = buttons.addButton(
+            "I consent — Continue", QDialogButtonBox.AcceptRole
+        )
+        self._accept_btn.setStyleSheet(
+            "QPushButton { font-size: 14px; font-weight: 600; "
+            "  padding: 10px 22px; background: #2d6cdf; color: white; "
+            "  border-radius: 6px; } "
+            "QPushButton:disabled { background: #2a2a2a; color: #777; } "
+            "QPushButton:hover:!disabled { background: #3a7cf0; }"
+        )
+        cancel_btn = buttons.addButton("Cancel", QDialogButtonBox.RejectRole)
+        cancel_btn.setStyleSheet(
+            "QPushButton { padding: 10px 18px; background: #1f1f1f; "
+            "color: #ccc; border: 1px solid #333; border-radius: 6px; }"
+        )
         buttons.accepted.connect(self._on_accept)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        layout.addWidget(buttons, alignment=Qt.AlignRight)
 
-        # Disable Continue until a participant ID is entered.
+        # Continue gates on a non-empty participant ID
         self._accept_btn.setEnabled(False)
         self._pid.textChanged.connect(
             lambda t: self._accept_btn.setEnabled(bool(t.strip()))
