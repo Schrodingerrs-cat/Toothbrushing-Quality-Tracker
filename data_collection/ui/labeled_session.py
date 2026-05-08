@@ -36,7 +36,7 @@ from ..config import AppConfig, QUADRANTS
 from ..storage.session import Session
 from ..utils.clock import monotonic_now
 from .consent_dialog import ConsentResult
-from .theme import PRIMARY_BUTTON_QSS, SUBTLE_BUTTON_QSS
+from .theme import DANGER_BUTTON_QSS, PRIMARY_BUTTON_QSS
 from .widgets import (
     PALETTE, AudioMeter, BigPrompt, IMUPlot, QuadrantTile, VideoPreview,
     make_card,
@@ -266,12 +266,25 @@ class LabeledSessionPage(QWidget):
         lay.addLayout(body, stretch=1)
 
         # ----- bottom: stop-early escape hatch -----
+        # Anchored bottom-right with a guiding label on the left so the
+        # button doesn't float in dead space. Outlined-red style draws the
+        # eye for a deliberate "exit" action without competing with the
+        # primary brushing prompt.
         controls = QHBoxLayout()
+        controls.setContentsMargins(8, 8, 8, 4)
+        self.stop_hint = QLabel(
+            "Done early or need to retry this quadrant?"
+        )
+        self.stop_hint.setStyleSheet(
+            f"color: {PALETTE['text_dim']}; font-size: 13px;"
+        )
+        controls.addWidget(self.stop_hint)
         controls.addStretch(1)
-        self.btn_stop_window = QPushButton("Stop this quadrant")
-        self.btn_stop_window.setStyleSheet(SUBTLE_BUTTON_QSS)
+        self.btn_stop_window = QPushButton("End this quadrant ✕")
+        self.btn_stop_window.setStyleSheet(DANGER_BUTTON_QSS)
+        self.btn_stop_window.setMinimumWidth(200)
+        self.btn_stop_window.setMinimumHeight(44)
         controls.addWidget(self.btn_stop_window)
-        controls.addStretch(1)
         lay.addLayout(controls)
 
         return page

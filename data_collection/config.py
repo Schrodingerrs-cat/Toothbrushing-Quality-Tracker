@@ -77,7 +77,8 @@ QUADRANTS: tuple[tuple[str, str], ...] = (
 class ProtocolConfig:
     # Default brushing window length per quadrant. The user controls the
     # order; they can repeat a quadrant or stop early.
-    seconds_per_region: float = 20.0
+    # 30 s × 4 quadrants = 2 min — matches the ADA guideline.
+    seconds_per_region: float = 30.0
     countdown_seconds: int = 3      # 3-2-1 lead-in before each window
 
 

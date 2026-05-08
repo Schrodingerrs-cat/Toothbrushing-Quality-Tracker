@@ -36,9 +36,16 @@ from typing import Optional
 
 from ..config import ImuConfig
 from ..utils.clock import now
+from ..utils.device_cache import (
+    clear_imu_mac, load_imu_mac, save_imu_mac,
+)
 
 
 _IMPORT_ERROR: Optional[str] = None
+
+
+# Backwards-compat alias — earlier code used load_cached_imu_mac().
+load_cached_imu_mac = load_imu_mac
 
 
 def _try_import():
@@ -108,7 +115,19 @@ class ImuRecorder:
     # -------- device check --------
 
     def scan(self, seconds: Optional[float] = None) -> Optional[str]:
-        """Return the MAC of the first MetaWear device seen, or None."""
+        """Return the MAC of the first MetaWear device seen, or None.
+
+        BleScanner.start()/stop() ride on top of BlueZ's HCI socket. When
+        the kernel BLE stack is in a bad state (stuck after a previous
+        crash, or held by another app) stop() throws a C++ IOError that
+        can bubble out as std::terminate and abort the whole process.
+        We can't fully prevent that from Python — but we can defend
+        against the Python-visible failure modes and give the UI thread
+        a chance to surface 'no IMU found' instead of crashing.
+
+        Operational fix when this triggers: `sudo systemctl restart
+        bluetooth` and pass --imu-mac to skip the scan entirely.
+        """
         if not self.available():
             self.error = f"metawear SDK import failed ({_IMPORT_ERROR or 'not installed'})"
             return None
@@ -123,11 +142,34 @@ class ImuRecorder:
                 found["mac"] = result.mac
                 evt.set()
 
-        BleScanner.set_handler(handler)
-        BleScanner.start()
-        evt.wait(timeout=seconds or self.cfg.scan_seconds)
-        BleScanner.stop()
-        return found.get("mac")
+        try:
+            BleScanner.set_handler(handler)
+            BleScanner.start()
+        except Exception as e:
+            self.error = (
+                f"BLE scan start failed: {e}\n"
+                "The kernel Bluetooth adapter may be stuck. Try "
+                "`sudo systemctl restart bluetooth` or pass --imu-mac to skip scanning."
+            )
+            return None
+        try:
+            evt.wait(timeout=seconds or self.cfg.scan_seconds)
+        finally:
+            try:
+                BleScanner.stop()
+            except Exception as e:
+                # Stop failure leaves BlueZ in a half-state. Log but keep
+                # walking — caller can still try to use a discovered mac.
+                self.error = (
+                    f"BLE scan stop failed: {e}\n"
+                    "Restart bluetooth (`sudo systemctl restart bluetooth`) "
+                    "and pass --imu-mac to avoid future scans."
+                )
+        mac = found.get("mac")
+        if mac:
+            # Persist for next launch — `load_cached_imu_mac()` reads this.
+            save_imu_mac(mac)
+        return mac
 
     def probe(self) -> bool:
         """Connect, read battery, disconnect. Used by the device-check button."""

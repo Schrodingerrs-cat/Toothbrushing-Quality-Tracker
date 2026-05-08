@@ -142,3 +142,14 @@ SUBTLE_BUTTON_QSS = (
     "QPushButton:hover { background: #fff4f4; color: #c53030; "
     "  border-color: #c53030; }"
 )
+
+# Danger / stop action — outlined red so the eye lands on it without
+# competing with the bright blue PRIMARY action. Used for "End this
+# quadrant" during a brushing window.
+DANGER_BUTTON_QSS = (
+    "QPushButton { font-size: 14px; font-weight: 600; "
+    "  padding: 10px 22px; background: #ffffff; color: #c53030; "
+    "  border: 2px solid #c53030; border-radius: 6px; } "
+    "QPushButton:hover { background: #fff4f4; } "
+    "QPushButton:pressed { background: #ffe4e4; }"
+)

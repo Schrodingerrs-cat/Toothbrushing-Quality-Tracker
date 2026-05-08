@@ -30,6 +30,7 @@ from ..acquisition.imu import ImuRecorder
 from ..acquisition.video import VideoRecorder
 from ..config import AppConfig
 from ..utils.clock import now
+from ..utils.device_cache import save_audio_name, save_video_name
 from .theme import PRIMARY_BUTTON_QSS, SECONDARY_BUTTON_QSS
 from .widgets import (
     PALETTE, AudioMeter, IMUPlot, StatusLight, VideoPreview, make_card,
@@ -351,6 +352,7 @@ class DeviceCheckPage(QWidget):
         # reopens the preview itself.
         self.cfg.video.device_index = int(idx)
         self.video.set_device_name(name or None)
+        save_video_name(name or None)
         self._cam_ok = False
         self._hand_streak = 0
         self.cam_status.set_state("connected")
@@ -365,6 +367,7 @@ class DeviceCheckPage(QWidget):
         # Index is the fallback if the named device disappears later.
         self.cfg.audio.device_index = int(idx) if idx is not None else None
         self.audio.set_device_name(name or None)
+        save_audio_name(name or None)
         self._mic_ok = False
         self.mic_status.set_state("unknown")
         self.audio_meter.reset_peak()
