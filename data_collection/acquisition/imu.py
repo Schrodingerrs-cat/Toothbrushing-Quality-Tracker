@@ -175,7 +175,18 @@ class ImuRecorder:
         FnVoid_VoidP_DataP = sdk["FnVoid_VoidP_DataP"]
 
         dev = MetaWear(mac)
-        dev.connect()
+        try:
+            dev.connect()
+        except Exception:
+            # Partial init: CSV is open but no BLE link. Roll back so the
+            # caller can retry without leaking the file handle or being
+            # left with a half-constructed recorder.
+            self._close_csv()
+            try:
+                dev.disconnect()
+            except Exception:
+                pass
+            raise
         self._device = dev
         self.connected = True
 

@@ -18,6 +18,9 @@ DEFAULT_OUTPUT_ROOT = REPO_ROOT / "data_collection" / "sessions"
 
 @dataclass
 class VideoConfig:
+    # Prefer device_name (substring, case-insensitive) — index is unstable
+    # across replug events because /dev/videoN numbering reflects probe order.
+    device_name: str | None = None
     device_index: int = 0
     width: int = 640
     height: int = 480
@@ -28,6 +31,9 @@ class VideoConfig:
 
 @dataclass
 class AudioConfig:
+    # Prefer device_name (substring, case-insensitive) — sounddevice/ALSA
+    # indices shift whenever a USB audio device is plugged or unplugged.
+    device_name: str | None = None
     device_index: int | None = None  # None = system default
     sample_rate: int = 16000
     channels: int = 1
@@ -71,7 +77,7 @@ QUADRANTS: tuple[tuple[str, str], ...] = (
 class ProtocolConfig:
     # Default brushing window length per quadrant. The user controls the
     # order; they can repeat a quadrant or stop early.
-    seconds_per_region: float = 10.0
+    seconds_per_region: float = 20.0
     countdown_seconds: int = 3      # 3-2-1 lead-in before each window
 
 

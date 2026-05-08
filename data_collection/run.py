@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Entry point for the multimodal toothbrushing data-collection app.
 
-  python run.py                       # full UI flow
-  python run.py --camera 1            # use /dev/video1
-  python run.py --imu-mac AA:BB:..    # skip BLE scan, connect direct
-  python run.py --output ./somewhere  # change output root
+  python run.py                              # full UI flow
+  python run.py --camera 2                   # use /dev/video2 (numeric)
+  python run.py --camera "USB Camera"        # match by v4l2 name (case-insensitive substring)
+  python run.py --mic "USB Composite"        # match by sounddevice name (e.g. Jieli wireless)
+  python run.py --imu-mac AA:BB:..           # skip BLE scan, connect direct
+  python run.py --output ./somewhere         # change output root
+
+Camera + mic are pinned by *name* whenever a string is given, because
+ALSA card numbers and /dev/videoN indices shift across replug events.
 
 The flow is:
 
@@ -22,8 +27,10 @@ from .config import AppConfig
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Multimodal toothbrushing data collection")
-    p.add_argument("--camera", type=int, default=None,
-                   help="Camera /dev/videoN index (default: from config)")
+    p.add_argument("--camera", type=str, default=None,
+                   help="Camera index (e.g. 2) OR name substring (e.g. 'USB Camera')")
+    p.add_argument("--mic", type=str, default=None,
+                   help="Mic index (e.g. 4) OR name substring (e.g. 'USB Composite')")
     p.add_argument("--imu-mac", type=str, default=None,
                    help="MetaMotion S MAC address (skip scan)")
     p.add_argument("--output", type=Path, default=None,
@@ -36,7 +43,17 @@ def parse_args() -> argparse.Namespace:
 def build_config(args: argparse.Namespace) -> AppConfig:
     cfg = AppConfig()
     if args.camera is not None:
-        cfg.video.device_index = args.camera
+        try:
+            cfg.video.device_index = int(args.camera)
+            cfg.video.device_name = None
+        except ValueError:
+            cfg.video.device_name = args.camera
+    if args.mic is not None:
+        try:
+            cfg.audio.device_index = int(args.mic)
+            cfg.audio.device_name = None
+        except ValueError:
+            cfg.audio.device_name = args.mic
     if args.imu_mac is not None:
         cfg.imu.mac_address = args.imu_mac
     if args.output is not None:
@@ -56,8 +73,12 @@ def main() -> int:
     from PyQt5.QtWidgets import QApplication
     from .ui.consent_dialog import ConsentDialog
     from .ui.main_window import MainWindow
+    from .ui.theme import APP_QSS
 
     app = QApplication(sys.argv)
+    # Apply the light theme at application level so QMessageBox and
+    # other system dialogs inherit readable colours.
+    app.setStyleSheet(APP_QSS)
     consent_dlg = ConsentDialog(eye_blur_default=cfg.privacy.eye_blur_default)
     if consent_dlg.exec_() != consent_dlg.Accepted:
         return 0

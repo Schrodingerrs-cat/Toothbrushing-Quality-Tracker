@@ -1,23 +1,21 @@
 """Labeled brushing-collection page.
 
-The session has two visual states inside this page:
+Two visual states inside this page:
 
   IDLE      — 2×2 grid of large quadrant tiles + small live preview +
-              progress + "Finish session" button. Functions as both
-              the picker and the pause-between-sectors screen — the
-              participant chooses which quadrant to brush next, or
-              repeats one, or finishes.
+              "Finish session" button. Functions as both the picker
+              and the pause-between-sectors screen.
 
-  BRUSHING  — large flashing prompt ("BRUSH UPPER LEFT"), big
-              countdown timer, small live preview, and a "Stop early"
-              escape hatch. A 3-2-1 lead-in lets the participant get
-              the brush in position before the labelled window starts.
+  BRUSHING  — large flashing prompt + big countdown + live camera
+              preview WITH ONNX overlay + live audio meter + live
+              accel/gyro plots + roll/pitch/yaw readout. Same widgets
+              as the device-check page, so the participant can confirm
+              every modality is recording. 3-2-1 lead-in lets them get
+              the brush in position.
 
-All four modalities record continuously from the moment this page
-opens until the operator hits Finish. Tagged brushing windows are
-written to segments.csv with the canonical quadrant key — those are
-the supervised slices for downstream training. The full continuous
-data is kept too, so post-hoc relabeling stays possible.
+All four modalities record continuously from when this page opens
+until Finish. Tagged brushing windows are written to segments.csv with
+the canonical quadrant key.
 """
 
 from __future__ import annotations
@@ -38,12 +36,16 @@ from ..config import AppConfig, QUADRANTS
 from ..storage.session import Session
 from ..utils.clock import monotonic_now
 from .consent_dialog import ConsentResult
-from .widgets import BigPrompt, QuadrantTile, VideoPreview, make_card
+from .theme import PRIMARY_BUTTON_QSS, SUBTLE_BUTTON_QSS
+from .widgets import (
+    PALETTE, AudioMeter, BigPrompt, IMUPlot, QuadrantTile, VideoPreview,
+    make_card,
+)
 
 
-# Visual layout for the 2×2 tile grid. Mirrors the participant's view
-# of their own mouth — upper row = upper jaw, left column = the
-# participant's left side as seen in the (already mirrored) camera.
+# Visual layout for the 2×2 grid. Mirrors the participant's view of
+# their own mouth: upper row = upper jaw, left column = participant's
+# left side as seen in the (already mirrored) camera.
 _TILE_POSITIONS: dict[str, tuple[int, int]] = {
     "upper_left":  (0, 0),
     "upper_right": (0, 1),
@@ -88,38 +90,33 @@ class LabeledSessionPage(QWidget):
 
         self._tick_timer = QTimer(self)
         self._tick_timer.timeout.connect(self._tick)
-        self._tick_timer.start(50)  # 20 Hz UI refresh
+        self._tick_timer.start(50)
 
         self._countdown_timer = QTimer(self)
         self._countdown_timer.setInterval(1000)
         self._countdown_timer.timeout.connect(self._countdown_step)
 
-    # ------------------------------------------------------------ UI
+    # -------------------------------------------------------------- UI
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 18, 20, 18)
+        outer.setContentsMargins(24, 22, 24, 22)
         outer.setSpacing(12)
 
         # Header — recording indicator + session id
         head = QHBoxLayout()
         title = QLabel("Recording")
-        title.setStyleSheet(
-            "font-size: 22px; font-weight: 700; color: #f0f0f0; "
-            "background: transparent; border: none;"
-        )
+        title.setStyleSheet("font-size: 22px; font-weight: 700; color: #1a1a1a;")
         head.addWidget(title)
         self._rec_dot = QLabel("●")
         self._rec_dot.setStyleSheet(
-            "color: #e04444; font-size: 22px; padding-left: 6px; "
-            "background: transparent; border: none;"
+            f"color: {PALETTE['error']}; font-size: 22px; padding-left: 6px;"
         )
         head.addWidget(self._rec_dot)
         head.addStretch(1)
         self.session_label = QLabel("starting…")
         self.session_label.setStyleSheet(
-            "color: #aaaaaa; font-size: 13px; "
-            "background: transparent; border: none;"
+            f"color: {PALETTE['text_dim']}; font-size: 13px;"
         )
         head.addWidget(self.session_label)
         outer.addLayout(head)
@@ -130,13 +127,10 @@ class LabeledSessionPage(QWidget):
             "You can repeat any quadrant; the order is up to you."
         )
         sub.setWordWrap(True)
-        sub.setStyleSheet(
-            "color: #aaaaaa; font-size: 13px; "
-            "background: transparent; border: none;"
-        )
+        sub.setStyleSheet(f"color: {PALETTE['text_dim']}; font-size: 13px;")
         outer.addWidget(sub)
 
-        # Body: stack of two pages — IDLE picker / BRUSHING window
+        # Body — two-page stack: idle picker / active brushing window
         self.stack = QStackedWidget()
         outer.addWidget(self.stack, stretch=1)
         self.idle_page = self._build_idle_page()
@@ -148,18 +142,13 @@ class LabeledSessionPage(QWidget):
         footer = QHBoxLayout()
         self.devices_label = QLabel("")
         self.devices_label.setStyleSheet(
-            "color: #888888; font-size: 12px; font-family: monospace; "
-            "background: transparent; border: none;"
+            f"color: {PALETTE['text_mute']}; font-size: 12px; "
+            "font-family: monospace;"
         )
         footer.addWidget(self.devices_label, stretch=1)
 
         self.btn_done = QPushButton("Finish session")
-        self.btn_done.setStyleSheet(
-            "QPushButton { font-size: 14px; font-weight: 600; "
-            "  padding: 10px 20px; background: #2d6cdf; color: white; "
-            "  border-radius: 6px; } "
-            "QPushButton:hover { background: #3a7cf0; }"
-        )
+        self.btn_done.setStyleSheet(PRIMARY_BUTTON_QSS)
         footer.addWidget(self.btn_done)
         outer.addLayout(footer)
 
@@ -168,7 +157,7 @@ class LabeledSessionPage(QWidget):
         lay = QHBoxLayout(page)
         lay.setSpacing(16)
 
-        # LEFT: 2×2 quadrant tile grid
+        # LEFT: 2×2 quadrant grid
         tiles_widget = QWidget()
         grid = QGridLayout(tiles_widget)
         grid.setSpacing(14)
@@ -193,55 +182,98 @@ class LabeledSessionPage(QWidget):
             "the whole time."
         )
         tip.setWordWrap(True)
-        tip.setStyleSheet(
-            "color: #888888; font-size: 12px; "
-            "background: transparent; border: none;"
-        )
+        tip.setStyleSheet(f"color: {PALETTE['text_mute']}; font-size: 12px;")
         right_layout.addWidget(tip)
         lay.addWidget(right_card, stretch=2)
 
         return page
 
     def _build_brushing_page(self) -> QWidget:
+        """Active-brushing layout: large camera + IMU + audio + big timer.
+
+        The participant's eye lands on the big prompt + countdown at the
+        top; the live signals on the right confirm at a glance that
+        everything is still recording without distracting from the
+        brushing task itself.
+        """
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setSpacing(8)
+        lay.setSpacing(10)
 
+        # ----- top strip: prompt + countdown -----
+        prompt_strip = QHBoxLayout()
+        prompt_strip.setSpacing(20)
         self.big_prompt = BigPrompt()
         self.big_prompt.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        lay.addWidget(self.big_prompt, stretch=2)
+        prompt_strip.addWidget(self.big_prompt, stretch=4)
 
         self.timer_label = QLabel("")
         self.timer_label.setAlignment(Qt.AlignCenter)
         self.timer_label.setStyleSheet(
-            "font-size: 80px; font-weight: 800; color: #f0f0f0; "
-            "background: transparent; border: none;"
+            "font-size: 64px; font-weight: 800; color: #1a1a1a; "
+            "padding: 0 20px;"
         )
-        lay.addWidget(self.timer_label, stretch=2)
+        self.timer_label.setMinimumWidth(160)
+        prompt_strip.addWidget(self.timer_label, stretch=1)
+        lay.addLayout(prompt_strip)
 
-        # Inline preview so the participant can sanity-check framing
-        # without losing sight of the prompt above.
-        bottom = QHBoxLayout()
-        bottom.addStretch(1)
+        # ----- main body: camera (large) + live signals sidebar -----
+        body = QHBoxLayout()
+        body.setSpacing(14)
+
+        cam_card, cam_layout = make_card("")
+        cam_layout.setContentsMargins(8, 8, 8, 8)
         self.brushing_preview = VideoPreview()
-        self.brushing_preview.setMinimumSize(240, 180)
-        self.brushing_preview.setMaximumSize(360, 270)
-        bottom.addWidget(self.brushing_preview)
-        bottom.addStretch(1)
-        lay.addLayout(bottom, stretch=2)
+        self.brushing_preview.setMinimumSize(640, 480)
+        self.brushing_preview.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Expanding
+        )
+        cam_layout.addWidget(self.brushing_preview, stretch=1)
+        body.addWidget(cam_card, stretch=5)
 
-        # Stop-early button (escape hatch — never the primary path)
+        # Sidebar — same widgets as the device-check page
+        side = QVBoxLayout()
+        side.setSpacing(12)
+
+        mic_card, mic_layout = make_card("Microphone")
+        self.brush_audio_meter = AudioMeter()
+        mic_layout.addWidget(self.brush_audio_meter)
+        side.addWidget(mic_card)
+
+        imu_card, imu_layout = make_card("IMU")
+        self.brush_accel_plot = IMUPlot(
+            title="Accel (g)", y_range=2.0, units="g",
+        )
+        self.brush_gyro_plot = IMUPlot(
+            title="Gyro (deg/s)", y_range=300.0, units="dps",
+        )
+        imu_layout.addWidget(self.brush_accel_plot, stretch=1)
+        imu_layout.addWidget(self.brush_gyro_plot, stretch=1)
+        self.brush_orient_label = QLabel(
+            "orientation: roll —  pitch —  yaw —"
+        )
+        self.brush_orient_label.setStyleSheet(
+            f"color: {PALETTE['text_dim']}; font-size: 12px; "
+            "font-family: monospace; padding: 4px 0;"
+        )
+        imu_layout.addWidget(self.brush_orient_label)
+        side.addWidget(imu_card, stretch=1)
+
+        side_widget = QWidget()
+        side_widget.setLayout(side)
+        body.addWidget(side_widget, stretch=2)
+
+        lay.addLayout(body, stretch=1)
+
+        # ----- bottom: stop-early escape hatch -----
         controls = QHBoxLayout()
         controls.addStretch(1)
         self.btn_stop_window = QPushButton("Stop this quadrant")
-        self.btn_stop_window.setStyleSheet(
-            "QPushButton { font-size: 13px; padding: 8px 16px; "
-            "  background: #2a2a2a; color: #ddd; border-radius: 6px; } "
-            "QPushButton:hover { background: #3a3a3a; }"
-        )
+        self.btn_stop_window.setStyleSheet(SUBTLE_BUTTON_QSS)
         controls.addWidget(self.btn_stop_window)
         controls.addStretch(1)
         lay.addLayout(controls)
+
         return page
 
     def _wire(self) -> None:
@@ -251,7 +283,6 @@ class LabeledSessionPage(QWidget):
     # ------------------------------------------------------- public
 
     def begin_session(self) -> bool:
-        """Open per-session folder + start every recorder. True on success."""
         try:
             self.session = Session.create(
                 cfg=self.cfg,
@@ -269,7 +300,6 @@ class LabeledSessionPage(QWidget):
         self.imu.out_dir = out
         self.angles.set_out_dir(out)
 
-        # Reverse-order teardown if any modality fails to start.
         started: list[str] = []
         try:
             self.video.start();  started.append("video")
@@ -279,8 +309,8 @@ class LabeledSessionPage(QWidget):
             self._tear_down(started)
             return False
 
-        # Angles is already running in preview mode — switch to write-mode
-        # without reloading the ONNX models.
+        # Angles is already running in preview mode — switch to write
+        # mode without reloading the ONNX models.
         try:
             self.angles.begin_recording()
             self.video.on_frame = self.angles.enqueue
@@ -292,7 +322,6 @@ class LabeledSessionPage(QWidget):
                 "Video, audio, and IMU will still be captured."
             )
 
-        # IMU is best-effort — never blocks the session.
         if self.imu.available() and not self.imu.connected:
             try:
                 self.imu.start()
@@ -318,8 +347,8 @@ class LabeledSessionPage(QWidget):
         self._countdown_left = max(1, self.cfg.protocol.countdown_seconds)
         self.stack.setCurrentWidget(self.brushing_page)
         self.big_prompt.show_message(
-            f"Get ready —\nbrush {label.upper()}",
-            color="#e8c044",
+            f"Get ready —\nbrush  {label.upper()}",
+            color=PALETTE["warning"],
             pulsing=True,
         )
         self.timer_label.setText(str(self._countdown_left))
@@ -337,8 +366,8 @@ class LabeledSessionPage(QWidget):
         assert self._brushing_key is not None
         self._window_started_mono = monotonic_now()
         self.big_prompt.show_message(
-            f"BRUSH {(self._brushing_label or '').upper()}",
-            color="#3ad06b",
+            f"BRUSH  {(self._brushing_label or '').upper()}",
+            color=PALETTE["success"],
             pulsing=True,
         )
         if self.session is not None:
@@ -347,9 +376,6 @@ class LabeledSessionPage(QWidget):
     def _end_brushing_window(self, completed: bool) -> None:
         if self._brushing_key is None:
             return
-        # Close the segment and credit the tile with whatever time was
-        # actually brushed (capped at the target so a long press doesn't
-        # over-count).
         elapsed = 0.0
         if self._window_started_mono is not None:
             elapsed = monotonic_now() - self._window_started_mono
@@ -366,7 +392,6 @@ class LabeledSessionPage(QWidget):
         self.big_prompt.stop_pulse()
         self.stack.setCurrentWidget(self.idle_page)
 
-        # If all four quadrants are now done, gently nudge the operator.
         if completed and all(t.is_done() for t in self._tiles.values()):
             self.session_label.setText(
                 f"session: {self.session.root.name if self.session else ''}  "
@@ -376,8 +401,7 @@ class LabeledSessionPage(QWidget):
     def _on_stop_window(self) -> None:
         if self._brushing_key is None:
             return
-        # Aborting during the lead-in: no segment was opened yet, just
-        # bail back to the picker without recording anything.
+        # Aborting during the lead-in: no segment was opened yet.
         if self._countdown_timer.isActive():
             self._countdown_timer.stop()
             self._brushing_key = None
@@ -474,6 +498,21 @@ class LabeledSessionPage(QWidget):
                 wrist_roll_deg=wrist_roll,
             )
 
+        # Live audio + IMU on the brushing page only — confirms each
+        # modality is recording without distracting on the picker page.
+        on_brushing_page = self.stack.currentWidget() is self.brushing_page
+        if on_brushing_page:
+            self.brush_audio_meter.set_level(self.audio.level())
+            if self.imu.connected:
+                ax, ay, az, gx, gy, gz = self.imu.latest()
+                self.brush_accel_plot.push(ax, ay, az)
+                self.brush_gyro_plot.push(gx, gy, gz)
+                roll, pitch, yaw = self.imu.orientation()
+                self.brush_orient_label.setText(
+                    f"orientation:  roll {roll:+6.1f}°    "
+                    f"pitch {pitch:+6.1f}°    yaw {yaw:+6.1f}°"
+                )
+
         # Brushing-window timer
         if self._window_started_mono is not None and not self._countdown_timer.isActive():
             elapsed = monotonic_now() - self._window_started_mono
@@ -482,10 +521,10 @@ class LabeledSessionPage(QWidget):
                 self.timer_label.setText("0")
                 self._end_brushing_window(completed=True)
             else:
-                # +1 so we show "10" → "1" rather than "9" → "0"
+                # +1 so we show "20" → "1" rather than "19" → "0"
                 self.timer_label.setText(f"{int(remaining) + 1}")
 
-        # Footer status line
+        # Footer
         imu_state = "connected" if self.imu.connected else "off"
         if self.imu.connected:
             roll, pitch, yaw = self.imu.orientation()

@@ -63,14 +63,71 @@ class AudioRecorder:
         if self._stream is not None:
             return
         self.cfg.device_index = index
+        self.cfg.device_name = None
+
+    def set_device_name(self, name: str | None) -> None:
+        """Pin the device by substring match against the live PortAudio name.
+
+        Resolution happens at stream-open time, so the numeric index is
+        always recomputed from the current device list — survives a USB
+        replug that reorders ALSA cards.
+        """
+        if self._stream is not None:
+            return
+        self.cfg.device_name = name
+
+    def resolved_device_index(self) -> int | None:
+        """Resolve cfg → a concrete sounddevice index right now.
+
+        Name takes precedence; if no live device matches, fall back to the
+        numeric `device_index` (which may be None = system default).
+        """
+        name = self.cfg.device_name
+        if name:
+            needle = name.lower()
+            for idx, dev_name in self.list_devices():
+                if needle in dev_name.lower():
+                    return idx
+        return self.cfg.device_index
+
+    def negotiate_samplerate(self) -> int:
+        """Return a sample rate the resolved device actually accepts.
+
+        Tries cfg.sample_rate first; if PortAudio rejects it (the Jieli
+        wireless mic is 48k-only, the laptop's DMIC16kHz is 16k-only),
+        falls back to the device's reported default. Updates cfg in place
+        so the WAV writer and the InputStream agree on the rate.
+        """
+        try:
+            import sounddevice as sd
+        except Exception:
+            return self.cfg.sample_rate
+        idx = self.resolved_device_index()
+        try:
+            sd.check_input_settings(
+                device=idx,
+                samplerate=self.cfg.sample_rate,
+                channels=self.cfg.channels,
+                dtype=self.cfg.dtype,
+            )
+            return self.cfg.sample_rate
+        except Exception:
+            pass
+        try:
+            info = sd.query_devices(idx) if idx is not None else sd.query_devices(kind="input")
+            fallback = int(round(info["default_samplerate"]))
+            self.cfg.sample_rate = fallback
+            return fallback
+        except Exception:
+            return self.cfg.sample_rate
 
     def probe(self) -> bool:
         """Open + close the stream once to confirm the device works."""
         try:
             import sounddevice as sd
             with sd.InputStream(
-                device=self.cfg.device_index,
-                samplerate=self.cfg.sample_rate,
+                device=self.resolved_device_index(),
+                samplerate=self.negotiate_samplerate(),
                 channels=self.cfg.channels,
                 dtype=self.cfg.dtype,
                 blocksize=self.cfg.blocksize,
@@ -90,6 +147,10 @@ class AudioRecorder:
     def start(self) -> None:
         import sounddevice as sd
         import soundfile as sf
+
+        # Negotiate before opening anything so the WAV and the InputStream
+        # are guaranteed to agree on the sample rate.
+        self.negotiate_samplerate()
 
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._wav = sf.SoundFile(
@@ -112,7 +173,7 @@ class AudioRecorder:
         self._writer_thread.start()
 
         self._stream = sd.InputStream(
-            device=self.cfg.device_index,
+            device=self.resolved_device_index(),
             samplerate=self.cfg.sample_rate,
             channels=self.cfg.channels,
             dtype=self.cfg.dtype,

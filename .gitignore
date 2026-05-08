@@ -13,9 +13,16 @@ models/
 logs/
 runs/
 session/
+data_collection/sessions/
 analysis/
 benchmark/
 export/
+
+# IMU pairing state (machine-local)
+.metawear/
+
+# stray captures at repo root
+/imu.csv
 
 # media
 *.mp4

@@ -1,21 +1,19 @@
-"""Reusable widgets for the data-collection UI.
+"""Reusable widgets — light, professional theme.
 
 Pieces:
 
-  VideoPreview   — latest BGR frame, with optional 21-pt hand skeleton +
-                   brush-yaw arrow overlay so the operator can see that
-                   the ONNX pipeline is actually picking up the hand.
+  VideoPreview   — latest BGR frame, with optional 21-pt hand skeleton
+                   + brush-yaw arrow + per-frame angle readout overlay.
   AudioMeter     — VU bar with decaying peak hold so a one-time tap is
                    still visible after it ends.
   IMUPlot        — tri-axis scrolling line plot. Tracks recent motion
                    energy so callers can auto-pass on a wiggle.
   StatusLight    — coloured dot + label.
-  BigPrompt      — large, eye-catching label with a soft pulse for the
-                   active brushing target. Pulse is on text colour, not
-                   on size, so layout doesn't jiggle.
+  BigPrompt      — large, eye-catching label with a soft colour pulse.
+                   Pulse is on text colour only, so layout doesn't jiggle.
   QuadrantTile   — large tap target for picking a mouth quadrant; shows
                    total brushed-seconds + a ✓ when target is met.
-  make_card      — small helper for the boxed "card" panels.
+  make_card      — small helper for the white "card" panels.
 
 All custom-painted widgets repaint via update() and stay cheap at the
 20 Hz UI tick.
@@ -35,6 +33,28 @@ from PyQt5.QtWidgets import (
 )
 
 
+# Light-theme palette. Keep these consistent across all custom widgets
+# so the painted ones (plots, meter) match the QSS-styled ones.
+PALETTE = {
+    "bg":           "#f5f5f7",
+    "card":         "#ffffff",
+    "border":       "#dcdcdc",
+    "border_soft":  "#ebebeb",
+    "text":         "#1a1a1a",
+    "text_dim":     "#555555",
+    "text_mute":    "#888888",
+    "primary":      "#2d6cdf",
+    "success":      "#1f9d57",
+    "warning":      "#d49500",
+    "error":        "#c53030",
+    "x_axis":       "#d62728",  # plot x = red
+    "y_axis":       "#2ca02c",  # plot y = green
+    "z_axis":       "#1f77b4",  # plot z = blue
+    "grid":         "#e6e6e6",
+    "axis":         "#cccccc",
+}
+
+
 # MediaPipe-style hand-skeleton edges over the 21-point landmark layout.
 HAND_EDGES: tuple[tuple[int, int], ...] = (
     (0, 1), (1, 2), (2, 3), (3, 4),          # thumb
@@ -49,13 +69,16 @@ HAND_EDGES: tuple[tuple[int, int], ...] = (
 # ---------------------------------------------------------------- VideoPreview
 
 class VideoPreview(QLabel):
-    """Live BGR frame, optionally annotated with hand landmarks + brush yaw."""
+    """Live BGR frame, optionally annotated with hand landmarks + angles."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setMinimumSize(320, 240)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.setStyleSheet("background-color: #111; color: #888;")
+        self.setStyleSheet(
+            "QLabel { background-color: #1a1a1a; color: #888; "
+            "border: 1px solid " + PALETTE["border"] + "; border-radius: 6px; }"
+        )
         self.setAlignment(Qt.AlignCenter)
         self.setText("(no camera signal)")
 
@@ -70,8 +93,6 @@ class VideoPreview(QLabel):
         if frame_bgr is None or frame_bgr.size == 0:
             return
         h, w = frame_bgr.shape[:2]
-        # OpenCV is BGR; QImage wants RGB. Channel-swap with numpy so we
-        # don't pull cv2 into the UI module.
         rgb = frame_bgr[:, :, ::-1].copy()
         img = QImage(rgb.data, w, h, w * 3, QImage.Format_RGB888)
         pix = QPixmap.fromImage(img).scaled(
@@ -102,8 +123,8 @@ class VideoPreview(QLabel):
         if landmarks is not None and len(landmarks) >= 21:
             pts = [(float(p[0]) * sx, float(p[1]) * sy) for p in landmarks[:, :2]]
 
-            # Skeleton
-            pen = QPen(QColor(80, 200, 255, 230))
+            # Skeleton — bright cyan stays readable on most camera frames
+            pen = QPen(QColor(40, 170, 255, 235))
             pen.setWidth(2)
             painter.setPen(pen)
             for a, b in HAND_EDGES:
@@ -117,14 +138,14 @@ class VideoPreview(QLabel):
             for x, y in pts:
                 painter.drawEllipse(int(x) - 3, int(y) - 3, 6, 6)
 
-            # Brush-direction arrow from index-MCP, length scales with frame
+            # Brush-direction arrow from index-MCP
             if brush_yaw_deg is not None:
                 cx, cy = pts[5]
                 length = max(40.0, 0.35 * pix.height())
-                ang = -math.radians(brush_yaw_deg)  # screen y is inverted
+                ang = -math.radians(brush_yaw_deg)
                 ex = cx + length * math.cos(ang)
                 ey = cy + length * math.sin(ang)
-                pen = QPen(QColor(60, 220, 120, 240))
+                pen = QPen(QColor(80, 220, 140, 245))
                 pen.setWidth(3)
                 painter.setPen(pen)
                 painter.drawLine(int(cx), int(cy), int(ex), int(ey))
@@ -134,22 +155,19 @@ class VideoPreview(QLabel):
                     hy = ey + head * math.sin(ang + off)
                     painter.drawLine(int(ex), int(ey), int(hx), int(hy))
 
-            # "hand detected" tag, top-left
+            # "hand detected" tag, top-left, on a dark pill so it reads on
+            # any camera content
+            tag = "● hand detected"
+            painter.setFont(_bold_font(painter, 10))
+            tw = painter.fontMetrics().horizontalAdvance(tag)
+            painter.fillRect(6, 6, tw + 14, 22, QColor(0, 0, 0, 150))
             painter.setPen(QColor(120, 255, 180))
-            font = painter.font()
-            font.setPointSize(10)
-            font.setBold(True)
-            painter.setFont(font)
-            painter.drawText(8, 18, "● hand detected")
+            painter.drawText(13, 22, tag)
 
-        # Angle readout, top-right — useful as confirmation that the ONNX
-        # pipeline is producing meaningful values, not just landmarks.
-        if brush_yaw_deg is not None or wrist_pitch_deg is not None:
-            painter.setPen(QColor(220, 220, 220))
-            font = painter.font()
-            font.setPointSize(9)
-            font.setBold(False)
-            painter.setFont(font)
+        # Angle readout, top-right
+        if (brush_yaw_deg is not None or wrist_pitch_deg is not None
+                or wrist_roll_deg is not None):
+            painter.setFont(_regular_font(painter, 10))
             parts = []
             if wrist_pitch_deg is not None:
                 parts.append(f"pitch {wrist_pitch_deg:+5.0f}°")
@@ -157,35 +175,39 @@ class VideoPreview(QLabel):
                 parts.append(f"roll {wrist_roll_deg:+5.0f}°")
             if brush_yaw_deg is not None:
                 parts.append(f"yaw {brush_yaw_deg:+5.0f}°")
-            text = "  ".join(parts)
+            text = "   ".join(parts)
             tw = painter.fontMetrics().horizontalAdvance(text)
-            painter.fillRect(pix.width() - tw - 16, 4, tw + 12, 18,
-                             QColor(0, 0, 0, 140))
-            painter.drawText(pix.width() - tw - 10, 18, text)
+            painter.fillRect(pix.width() - tw - 18, 6, tw + 14, 22,
+                             QColor(0, 0, 0, 150))
+            painter.setPen(QColor(240, 240, 240))
+            painter.drawText(pix.width() - tw - 11, 22, text)
 
         painter.end()
         return pix
 
 
+def _regular_font(p: QPainter, pt: int):
+    f = p.font(); f.setPointSize(pt); f.setBold(False); return f
+
+
+def _bold_font(p: QPainter, pt: int):
+    f = p.font(); f.setPointSize(pt); f.setBold(True); return f
+
+
 # ---------------------------------------------------------------- AudioMeter
 
 class AudioMeter(QWidget):
-    """Horizontal VU meter with a decaying peak indicator.
-
-    The peak hold is what lets a one-time tap on the mic still pass the
-    device check after the level has dropped back to silence.
-    """
+    """Horizontal VU meter with a decaying peak indicator."""
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setMinimumHeight(28)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        self._level = 0.0  # 0..1, smoothed RMS from AudioRecorder.level()
-        self._peak = 0.0   # decaying peak hold
+        self._level = 0.0
+        self._peak = 0.0
 
     def set_level(self, lvl: float) -> None:
         self._level = max(0.0, min(1.0, float(lvl)))
-        # Slow decay so the loudest sound stays visible for ~2 s at 20 Hz.
         self._peak = max(self._level, self._peak * 0.96)
         self.update()
 
@@ -198,26 +220,31 @@ class AudioMeter(QWidget):
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, False)
         w, h = self.width(), self.height()
-        p.fillRect(0, 0, w, h, QColor("#1a1a1a"))
+
+        # Track
+        p.fillRect(0, 0, w, h, QColor("#eef0f3"))
+        p.setPen(QPen(QColor(PALETTE["border"])))
+        p.drawRect(0, 0, w - 1, h - 1)
 
         bar_w = int(w * self._level)
         if self._level < 0.6:
-            color = QColor("#3ad06b")
+            color = QColor(PALETTE["success"])
         elif self._level < 0.85:
-            color = QColor("#e8c044")
+            color = QColor(PALETTE["warning"])
         else:
-            color = QColor("#e04444")
-        p.fillRect(0, 0, bar_w, h, color)
+            color = QColor(PALETTE["error"])
+        p.fillRect(1, 1, max(0, bar_w - 1), h - 2, color)
 
-        # Peak indicator (white tick)
+        # Peak indicator
         if self._peak > 0:
             x = int(w * self._peak)
-            p.setPen(QPen(QColor("#ffffff"), 2))
-            p.drawLine(x, 0, x, h)
+            p.setPen(QPen(QColor("#222"), 2))
+            p.drawLine(x, 1, x, h - 1)
 
         # Tick marks every 10%
-        p.setPen(QPen(QColor("#444")))
+        p.setPen(QPen(QColor("#cfcfcf")))
         for i in range(1, 10):
             x = int(w * i / 10)
             p.drawLine(x, 0, x, h)
@@ -228,7 +255,7 @@ class AudioMeter(QWidget):
 class IMUPlot(QWidget):
     """Scrolling tri-axis line plot, used for both accel and gyro panes."""
 
-    HISTORY = 200  # samples shown
+    HISTORY = 200
 
     def __init__(
         self,
@@ -246,9 +273,7 @@ class IMUPlot(QWidget):
         self._x: deque[float] = deque(maxlen=self.HISTORY)
         self._y: deque[float] = deque(maxlen=self.HISTORY)
         self._z: deque[float] = deque(maxlen=self.HISTORY)
-        # EMA of |delta(sample-to-sample)| as a coarse motion hint. Used by
-        # the device-check page to auto-pass on a single wiggle.
-        self._energy = 0.0
+        self._energy = 0.0  # EMA of |Δsample| — coarse motion hint
 
     def push(self, ax: float, ay: float, az: float) -> None:
         self._x.append(ax); self._y.append(ay); self._z.append(az)
@@ -272,51 +297,59 @@ class IMUPlot(QWidget):
 
     def paintEvent(self, _ev) -> None:  # noqa: N802
         p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
         w, h = self.width(), self.height()
-        p.fillRect(0, 0, w, h, QColor("#0d0d0d"))
+
+        # Plot card
+        p.fillRect(0, 0, w, h, QColor("#fbfbfc"))
+        p.setPen(QPen(QColor(PALETTE["border_soft"])))
+        p.drawRect(0, 0, w - 1, h - 1)
 
         if self._title:
-            p.setPen(QColor("#aaa"))
-            font = p.font(); font.setPointSize(9); p.setFont(font)
-            p.drawText(8, 14, self._title)
+            p.setPen(QColor(PALETTE["text_dim"]))
+            p.setFont(_regular_font(p, 9))
+            p.drawText(10, 16, self._title)
 
         if not self._x:
-            p.setPen(QPen(QColor("#666")))
+            p.setPen(QPen(QColor(PALETTE["text_mute"])))
             p.drawText(self.rect(), Qt.AlignCenter, "(waiting for data)")
             return
 
         rng = self._range
         mid = h // 2
-        p.setPen(QPen(QColor("#222")))
+
+        # Centre/zero axis
+        p.setPen(QPen(QColor(PALETTE["axis"]), 1, Qt.DashLine))
         p.drawLine(0, mid, w, mid)
 
         def _draw(series: deque, color: str) -> None:
             if len(series) < 2:
                 return
-            p.setPen(QPen(QColor(color), 1))
+            p.setPen(QPen(QColor(color), 1.5))
             n = len(series)
             sx = w / max(n - 1, 1)
             prev = None
             for i, v in enumerate(series):
-                yv = mid - int((v / rng) * (mid - 4))
+                yv = mid - int((v / rng) * (mid - 6))
                 yv = max(2, min(h - 2, yv))
                 xv = int(i * sx)
                 if prev is not None:
                     p.drawLine(prev[0], prev[1], xv, yv)
                 prev = (xv, yv)
 
-        _draw(self._x, "#e04444")  # x = red
-        _draw(self._y, "#3ad06b")  # y = green
-        _draw(self._z, "#4d8ff0")  # z = blue
+        _draw(self._x, PALETTE["x_axis"])
+        _draw(self._y, PALETTE["y_axis"])
+        _draw(self._z, PALETTE["z_axis"])
 
         # Latest values, top-right
-        p.setPen(QColor("#888"))
-        font = p.font(); font.setPointSize(9); p.setFont(font)
-        latest = f"x={self._x[-1]:+.2f}  y={self._y[-1]:+.2f}  z={self._z[-1]:+.2f}"
+        p.setPen(QColor(PALETTE["text_mute"]))
+        p.setFont(_regular_font(p, 9))
+        latest = (f"x={self._x[-1]:+.2f}  y={self._y[-1]:+.2f}  "
+                  f"z={self._z[-1]:+.2f}")
         if self._units:
             latest += f" {self._units}"
         tw = p.fontMetrics().horizontalAdvance(latest)
-        p.drawText(w - tw - 8, 14, latest)
+        p.drawText(w - tw - 10, 16, latest)
 
 
 # ---------------------------------------------------------------- StatusLight
@@ -325,11 +358,12 @@ class StatusLight(QLabel):
     """Coloured dot + label, e.g. '● Camera: Connected'."""
 
     _COLORS = {
-        "unknown": "#888",
-        "connected": "#3ad06b",
-        "ok": "#3ad06b",
-        "recording": "#e04444",
-        "error": "#e08c44",
+        "unknown":    PALETTE["text_mute"],
+        "connecting": PALETTE["primary"],
+        "connected":  PALETTE["primary"],
+        "ok":         PALETTE["success"],
+        "recording":  PALETTE["error"],
+        "error":      PALETTE["warning"],
     }
 
     def __init__(self, label: str, parent=None) -> None:
@@ -347,11 +381,12 @@ class StatusLight(QLabel):
         return self._state
 
     def _refresh(self) -> None:
-        c = self._COLORS.get(self._state, "#888")
+        c = self._COLORS.get(self._state, PALETTE["text_mute"])
         text = self._state.replace("_", " ").title()
         self.setText(
             f'<span style="color:{c};font-size:18px;">●</span> '
-            f'<b>{self._label}:</b> {text}'
+            f'<span style="color:{PALETTE["text"]};">'
+            f'<b>{self._label}:</b> {text}</span>'
         )
 
 
@@ -360,15 +395,14 @@ class StatusLight(QLabel):
 class BigPrompt(QLabel):
     """Big, attention-grabbing prompt with a soft colour pulse.
 
-    Pulse is on text colour only — the layout doesn't jiggle and
-    surrounding widgets don't have to re-flow.
+    Pulse is on text colour only — the layout doesn't jiggle.
     """
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setAlignment(Qt.AlignCenter)
         self.setWordWrap(True)
-        self._base_color = "#3ad06b"
+        self._base_color = PALETTE["success"]
         self._pulse = 0.0
         self._anim = QPropertyAnimation(self, b"pulse")
         self._anim.setDuration(900)
@@ -389,10 +423,10 @@ class BigPrompt(QLabel):
     def show_message(
         self,
         text: str,
-        color: str = "#3ad06b",
+        color: Optional[str] = None,
         pulsing: bool = True,
     ) -> None:
-        self._base_color = color
+        self._base_color = color or PALETTE["success"]
         self.setText(text)
         if pulsing:
             self._anim.stop()
@@ -410,13 +444,14 @@ class BigPrompt(QLabel):
 
     def _refresh_style(self) -> None:
         # Triangle wave so colour rises and falls smoothly each loop.
+        # Range: full saturation → ~70% lightness blend with base.
         t = abs((self._pulse * 2.0) - 1.0)
-        alpha = int(220 - 90 * (1 - t))
+        alpha = int(255 - 70 * (1 - t))
         rgb = _hex_to_rgb(self._base_color)
         self.setStyleSheet(
-            f"font-size: 44px; font-weight: 800; "
+            f"font-size: 40px; font-weight: 800; "
             f"color: rgba({rgb}, {alpha}); "
-            f"letter-spacing: 1px; padding: 16px;"
+            f"letter-spacing: 1px; padding: 12px;"
             f"background: transparent; border: none;"
         )
 
@@ -429,21 +464,16 @@ def _hex_to_rgb(hex_str: str) -> str:
 # ---------------------------------------------------------------- QuadrantTile
 
 class QuadrantTile(QPushButton):
-    """Big tappable tile representing one of the four mouth quadrants.
+    """Big tappable tile representing one of the four mouth quadrants."""
 
-    Shows the human label, a running seconds tally, and a ✓ once the
-    target has been met. Border colour communicates done-ness so the
-    operator can see overall progress at a glance.
-    """
-
-    chosen = pyqtSignal(str)  # canonical quadrant key
+    chosen = pyqtSignal(str)
 
     def __init__(self, key: str, label: str, parent=None) -> None:
         super().__init__(parent)
         self.key = key
         self._label = label
         self._seconds = 0.0
-        self._target = 10.0
+        self._target = 20.0
         self.setMinimumSize(220, 130)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setCursor(Qt.PointingHandCursor)
@@ -475,31 +505,36 @@ class QuadrantTile(QPushButton):
             f"{check}{self._label}\n\n"
             f"{self._seconds:0.0f} s / {int(self._target)} s"
         )
-        border = "#3ad06b" if self.is_done() else "#3a3a3a"
-        bg = "#1f3a26" if self.is_done() else "#181818"
+        if self.is_done():
+            border = PALETTE["success"]
+            bg = "#e8f5ee"
+            text = PALETTE["success"]
+        else:
+            border = PALETTE["border"]
+            bg = PALETTE["card"]
+            text = PALETTE["text"]
         self.setStyleSheet(
             f"QPushButton {{ font-size: 22px; font-weight: 600; "
-            f"color: #f0f0f0; background: {bg}; "
-            f"border: 3px solid {border}; border-radius: 14px; "
+            f"color: {text}; background: {bg}; "
+            f"border: 2px solid {border}; border-radius: 12px; "
             f"padding: 16px; }} "
-            f"QPushButton:hover {{ background: #232323; border-color: #6cf; }} "
-            f"QPushButton:pressed {{ background: #2a2a2a; }} "
-            f"QPushButton:disabled {{ color: #888; background: #141414; "
-            f"border-color: #2a2a2a; }}"
+            f"QPushButton:hover {{ background: #f3f7ff; "
+            f"  border-color: {PALETTE['primary']}; }} "
+            f"QPushButton:pressed {{ background: #e8eefb; }} "
+            f"QPushButton:disabled {{ color: #aaaaaa; "
+            f"  background: #fafafa; border-color: #ececec; }}"
         )
 
 
 # ---------------------------------------------------------------- make_card
 
 def make_card(title: str = "") -> tuple[QWidget, QVBoxLayout]:
-    """Subtly-bordered panel with an optional title row.
-
-    Returns the panel widget and its content layout so callers can keep
-    adding widgets to it directly.
-    """
+    """Subtly-bordered white card with an optional title row."""
     card = QWidget()
     card.setStyleSheet(
-        "background: #161616; border: 1px solid #262626; border-radius: 8px;"
+        f"background: {PALETTE['card']}; "
+        f"border: 1px solid {PALETTE['border']}; "
+        f"border-radius: 8px;"
     )
     lay = QVBoxLayout(card)
     lay.setContentsMargins(14, 12, 14, 12)
@@ -507,7 +542,7 @@ def make_card(title: str = "") -> tuple[QWidget, QVBoxLayout]:
     if title:
         t = QLabel(title)
         t.setStyleSheet(
-            "font-size: 13px; font-weight: 600; color: #cccccc; "
+            f"font-size: 13px; font-weight: 600; color: {PALETTE['text']}; "
             "background: transparent; border: none;"
         )
         lay.addWidget(t)

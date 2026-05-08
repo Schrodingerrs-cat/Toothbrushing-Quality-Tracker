@@ -264,22 +264,29 @@ class AnglesExtractor:
             self._write_invalid(idx, t)
             return
 
-        sqn_size, rotation, sqn_cx, sqn_cy = self._cached_hand
-        cx = sqn_cx * cap_w
-        cy = sqn_cy * cap_h
-        w = sqn_size * cap_w
-        h = sqn_size * wh_ratio * cap_h
-        rects = np.asarray([[cx, cy, w, h, math.degrees(rotation)]],
-                           dtype=np.float32)
+        # Mirror pi_deploy/run.py bbox math exactly — int pixel coords
+        # with explicit clamping to image bounds. Keeping this in sync
+        # with pi_deploy means the landmark model sees identically
+        # framed crops to inference at deploy time.
+        sqn_rr_size, rotation, sqn_rr_center_x, sqn_rr_center_y = self._cached_hand
+        cx = int(sqn_rr_center_x * cap_w)
+        cy = int(sqn_rr_center_y * cap_h)
+        xmin = int((sqn_rr_center_x - (sqn_rr_size / 2)) * cap_w)
+        xmax = int((sqn_rr_center_x + (sqn_rr_size / 2)) * cap_w)
+        ymin = int((sqn_rr_center_y - (sqn_rr_size * wh_ratio / 2)) * cap_h)
+        ymax = int((sqn_rr_center_y + (sqn_rr_size * wh_ratio / 2)) * cap_h)
+        xmin = max(0, xmin); xmax = min(cap_w, xmax)
+        ymin = max(0, ymin); ymax = min(cap_h, ymax)
+        rects = np.asarray(
+            [[cx, cy, (xmax - xmin), (ymax - ymin), math.degrees(rotation)]],
+            dtype=np.float32,
+        )
         try:
             crops = self._rotate_crop(  # type: ignore[misc]
                 image=frame, rects_tmp=rects,
                 operation_when_cropping_out_of_range="padding",
             )
-            # `crops` may be a list or a numpy array depending on the
-            # pi_deploy version — use len() instead of truthiness so a
-            # multi-element ndarray doesn't raise ValueError.
-            if crops is None or len(crops) == 0 or crops[0].size == 0:
+            if len(crops) == 0 or crops[0].size == 0:
                 self._write_invalid(idx, t)
                 return
             landmarks_list, _ = self._lm(images=crops, rects=rects)  # type: ignore[misc]
@@ -288,9 +295,7 @@ class AnglesExtractor:
             self._write_invalid(idx, t)
             return
 
-        # Same trap as above: HandLandmark returns a numpy array of
-        # shape (N, 21, 3); `not landmarks_list` raises when N > 1.
-        if landmarks_list is None or len(landmarks_list) == 0:
+        if len(landmarks_list) == 0:
             self._write_invalid(idx, t)
             return
 

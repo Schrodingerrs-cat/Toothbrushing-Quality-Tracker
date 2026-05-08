@@ -104,17 +104,52 @@ class VideoRecorder:
                 pass
             self._cap = None
         self.cfg.device_index = index
+        self.cfg.device_name = None
         self.open_preview()
+
+    def set_device_name(self, name: str | None) -> None:
+        """Pin the camera by substring match against the v4l2 device name.
+
+        /dev/videoN numbering is unstable across reboots and replugs, so
+        we resolve the name → index at open time. Only valid while not
+        recording.
+        """
+        if self._thread is not None and self._thread.is_alive():
+            return
+        if self._cap is not None:
+            try:
+                self._cap.release()
+            except Exception:
+                pass
+            self._cap = None
+        self.cfg.device_name = name
+        self.open_preview()
+
+    def resolved_device_index(self) -> int:
+        """Resolve cfg → a concrete /dev/videoN index right now.
+
+        Name takes precedence; if no live device matches, fall back to
+        cfg.device_index.
+        """
+        name = self.cfg.device_name
+        if name:
+            needle = name.lower()
+            for idx, dev_name in self.list_devices():
+                if needle in dev_name.lower():
+                    return idx
+        return self.cfg.device_index
 
     def open_preview(self) -> bool:
         """Open the camera without starting recording. For device-check."""
-        self._cap = cv.VideoCapture(self.cfg.device_index)
+        idx = self.resolved_device_index()
+        self._cap = cv.VideoCapture(idx)
         self._cap.set(cv.CAP_PROP_FRAME_WIDTH, self.cfg.width)
         self._cap.set(cv.CAP_PROP_FRAME_HEIGHT, self.cfg.height)
         self._cap.set(cv.CAP_PROP_FPS, self.cfg.fps)
         self._cap.set(cv.CAP_PROP_BUFFERSIZE, 1)
         if not self._cap.isOpened():
-            self.error = f"Could not open camera index {self.cfg.device_index}"
+            label = f"'{self.cfg.device_name}'" if self.cfg.device_name else f"index {idx}"
+            self.error = f"Could not open camera {label}"
             return False
         return True
 

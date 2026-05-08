@@ -28,11 +28,9 @@ class MainWindow(QMainWindow):
     def __init__(self, cfg: AppConfig, consent: ConsentResult) -> None:
         super().__init__()
         self.setWindowTitle("Toothbrushing — Multimodal Data Collection")
-        self.resize(1240, 760)
-        self.setStyleSheet(
-            "QMainWindow { background: #0e0e0e; } "
-            "QWidget { color: #f0f0f0; }"
-        )
+        self.resize(1280, 800)
+        # The light theme is applied at QApplication level (see run.py)
+        # so all child widgets and system dialogs inherit it.
 
         self.cfg = cfg
         self.consent = consent
