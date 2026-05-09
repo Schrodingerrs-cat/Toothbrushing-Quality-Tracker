@@ -392,7 +392,9 @@ class LabeledSessionPage(QWidget):
             return False
 
         # Angles is already running in preview mode — switch to write
-        # mode without reloading the ONNX models.
+        # mode without reloading the ONNX models. Brushing phase tracks
+        # one hand only; activity phase will bump this to two.
+        self.angles.set_max_hands(1)
         try:
             self.angles.begin_recording()
             self.video.on_frame = self.angles.enqueue
@@ -504,8 +506,14 @@ class LabeledSessionPage(QWidget):
             )
 
     def _enter_activity_phase(self) -> None:
-        """Swap the idle picker from quadrant tiles to activity tiles."""
+        """Swap the idle picker from quadrant tiles to activity tiles.
+
+        Activities (drinking water, washing face, combing hair) often
+        involve both hands in frame. Bump landmark detection to two
+        hands so we don't lose the second hand's data.
+        """
         self._phase = "activities"
+        self.angles.set_max_hands(2)
         self.tiles_stack.setCurrentIndex(1)
         self.sub.setText(self._sub_text_for_phase("activities"))
         self.session_label.setText(
@@ -599,12 +607,12 @@ class LabeledSessionPage(QWidget):
         # Live preview — paint into whichever stack page is visible.
         latest = self.video.latest_frame()
         frame = latest[0] if latest is not None else self.video.grab_one()
-        landmarks = self.angles.latest_landmarks() if self.angles else None
+        landmarks = self.angles.latest_landmarks() if self.angles else {}
         latest_angles = self.angles.latest() if self.angles else None
         if latest_angles is not None:
-            wrist_pitch, wrist_roll, brush_yaw = latest_angles
+            wrist_pitch, wrist_roll = latest_angles
         else:
-            wrist_pitch = wrist_roll = brush_yaw = None
+            wrist_pitch = wrist_roll = None
 
         if frame is not None:
             target = (self.brushing_preview
@@ -613,7 +621,6 @@ class LabeledSessionPage(QWidget):
             target.show_frame(
                 frame,
                 landmarks=landmarks,
-                brush_yaw_deg=brush_yaw,
                 wrist_pitch_deg=wrist_pitch,
                 wrist_roll_deg=wrist_roll,
             )

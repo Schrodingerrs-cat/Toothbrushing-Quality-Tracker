@@ -617,23 +617,22 @@ class DeviceCheckPage(QWidget):
             except Exception:
                 pass  # never let an enqueue failure kill the UI tick
 
-        landmarks = self.angles.latest_landmarks() if self.angles else None
+        landmarks = self.angles.latest_landmarks() if self.angles else {}
         latest_angles = self.angles.latest() if self.angles else None
         if latest_angles is not None:
-            wrist_pitch, wrist_roll, brush_yaw = latest_angles
+            wrist_pitch, wrist_roll = latest_angles
         else:
-            wrist_pitch = wrist_roll = brush_yaw = None
+            wrist_pitch = wrist_roll = None
 
         if frame is not None:
             self.preview.show_frame(
                 frame,
                 landmarks=landmarks,
-                brush_yaw_deg=brush_yaw,
                 wrist_pitch_deg=wrist_pitch,
                 wrist_roll_deg=wrist_roll,
             )
 
-        if landmarks is not None:
+        if landmarks:
             self._hand_streak += 1
             if self._hand_streak >= HAND_DETECT_FRAMES and not self._cam_ok:
                 self._cam_ok = True

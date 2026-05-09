@@ -85,11 +85,17 @@ class VideoPreview(QLabel):
     def show_frame(
         self,
         frame_bgr: np.ndarray,
-        landmarks: Optional[np.ndarray] = None,
-        brush_yaw_deg: Optional[float] = None,
+        landmarks=None,
         wrist_pitch_deg: Optional[float] = None,
         wrist_roll_deg: Optional[float] = None,
     ) -> None:
+        """Render a video frame, optionally overlaying hand landmarks.
+
+        `landmarks` may be:
+          * `None` — no overlay
+          * a single `(21, 2)` ndarray — single-hand legacy path
+          * a `dict[str, np.ndarray]` keyed by "L"/"R" — multi-hand
+        """
         if frame_bgr is None or frame_bgr.size == 0:
             return
         h, w = frame_bgr.shape[:2]
@@ -98,20 +104,33 @@ class VideoPreview(QLabel):
         pix = QPixmap.fromImage(img).scaled(
             self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
         )
-        if landmarks is not None or brush_yaw_deg is not None:
+        # Normalize to dict form so the overlay code has one path.
+        if isinstance(landmarks, dict):
+            hand_dict = landmarks
+        elif landmarks is not None:
+            hand_dict = {"R": landmarks}  # legacy single-hand call
+        else:
+            hand_dict = {}
+        if hand_dict or wrist_pitch_deg is not None or wrist_roll_deg is not None:
             pix = self._draw_overlay(
-                pix, w, h, landmarks, brush_yaw_deg,
+                pix, w, h, hand_dict,
                 wrist_pitch_deg, wrist_roll_deg,
             )
         self.setPixmap(pix)
+
+    # Per-hand colors. Right hand keeps the legacy cyan; left hand gets
+    # magenta so two-handed activities are visually distinguishable.
+    _HAND_COLORS = {
+        "R": (QColor(40, 170, 255, 235), QColor(255, 200, 60, 240)),   # cyan + amber joints
+        "L": (QColor(255, 90, 200, 235), QColor(255, 200, 60, 240)),   # magenta + amber joints
+    }
 
     def _draw_overlay(
         self,
         pix: QPixmap,
         src_w: int,
         src_h: int,
-        landmarks: Optional[np.ndarray],
-        brush_yaw_deg: Optional[float],
+        hand_dict: dict,
         wrist_pitch_deg: Optional[float],
         wrist_roll_deg: Optional[float],
     ) -> QPixmap:
@@ -120,11 +139,15 @@ class VideoPreview(QLabel):
         sx = pix.width() / max(src_w, 1)
         sy = pix.height() / max(src_h, 1)
 
-        if landmarks is not None and len(landmarks) >= 21:
-            pts = [(float(p[0]) * sx, float(p[1]) * sy) for p in landmarks[:, :2]]
+        for hand_label, lm in hand_dict.items():
+            if lm is None or len(lm) < 21:
+                continue
+            skel_color, joint_color = self._HAND_COLORS.get(
+                hand_label, self._HAND_COLORS["R"]
+            )
+            pts = [(float(p[0]) * sx, float(p[1]) * sy) for p in lm[:, :2]]
 
-            # Skeleton — bright cyan stays readable on most camera frames
-            pen = QPen(QColor(40, 170, 255, 235))
+            pen = QPen(skel_color)
             pen.setWidth(2)
             painter.setPen(pen)
             for a, b in HAND_EDGES:
@@ -132,32 +155,20 @@ class VideoPreview(QLabel):
                 bx, by = pts[b]
                 painter.drawLine(int(ax), int(ay), int(bx), int(by))
 
-            # Joints
             painter.setPen(Qt.NoPen)
-            painter.setBrush(QColor(255, 200, 60, 240))
+            painter.setBrush(joint_color)
             for x, y in pts:
                 painter.drawEllipse(int(x) - 3, int(y) - 3, 6, 6)
 
-            # Brush-direction arrow from index-MCP
-            if brush_yaw_deg is not None:
-                cx, cy = pts[5]
-                length = max(40.0, 0.35 * pix.height())
-                ang = -math.radians(brush_yaw_deg)
-                ex = cx + length * math.cos(ang)
-                ey = cy + length * math.sin(ang)
-                pen = QPen(QColor(80, 220, 140, 245))
-                pen.setWidth(3)
-                painter.setPen(pen)
-                painter.drawLine(int(cx), int(cy), int(ex), int(ey))
-                head = 12.0
-                for off in (math.radians(150), math.radians(-150)):
-                    hx = ex + head * math.cos(ang + off)
-                    hy = ey + head * math.sin(ang + off)
-                    painter.drawLine(int(ex), int(ey), int(hx), int(hy))
+        # Note: a "brush direction" arrow used to be drawn here from
+        # index-MCP along the index finger. Removed because that vector
+        # has nothing to do with where the brush handle actually points
+        # under a normal closed-fist toothbrush grip — see the
+        # `brush_yaw_deg` discussion in Multi_modal_TB/architecture.md.
 
-            # "hand detected" tag, top-left, on a dark pill so it reads on
-            # any camera content
-            tag = "● hand detected"
+        if hand_dict:
+            tag = (f"● {len(hand_dict)} hand{'s' if len(hand_dict) > 1 else ''} detected "
+                   f"({'/'.join(sorted(hand_dict))})")
             painter.setFont(_bold_font(painter, 10))
             tw = painter.fontMetrics().horizontalAdvance(tag)
             painter.fillRect(6, 6, tw + 14, 22, QColor(0, 0, 0, 150))
@@ -165,16 +176,13 @@ class VideoPreview(QLabel):
             painter.drawText(13, 22, tag)
 
         # Angle readout, top-right
-        if (brush_yaw_deg is not None or wrist_pitch_deg is not None
-                or wrist_roll_deg is not None):
+        if wrist_pitch_deg is not None or wrist_roll_deg is not None:
             painter.setFont(_regular_font(painter, 10))
             parts = []
             if wrist_pitch_deg is not None:
                 parts.append(f"pitch {wrist_pitch_deg:+5.0f}°")
             if wrist_roll_deg is not None:
                 parts.append(f"roll {wrist_roll_deg:+5.0f}°")
-            if brush_yaw_deg is not None:
-                parts.append(f"yaw {brush_yaw_deg:+5.0f}°")
             text = "   ".join(parts)
             tw = painter.fontMetrics().horizontalAdvance(text)
             painter.fillRect(pix.width() - tw - 18, 6, tw + 14, 22,

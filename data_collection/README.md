@@ -77,9 +77,10 @@ session_P01_20260418_143012/
 ├── audio.csv         # block_index, t_unix, samples
 ├── imu.csv           # t_unix, epoch_ms, ax, ay, az, gx, gy, gz,
 │                     #   roll_deg, pitch_deg, yaw_deg, sensor
-├── angles.csv        # t_unix, frame_index, wrist_pitch_deg,
-│                     #   wrist_roll_deg, brush_yaw_deg, valid
-├── keypoints.csv     # t_unix, frame_index, x0..y20  (21x2 pixel coords)
+├── angles.csv        # t_unix, frame_index, hand,
+│                     #   wrist_pitch_deg, wrist_roll_deg, valid
+├── keypoints.csv     # t_unix, frame_index, hand,
+│                     #   x0,y0, …, x20,y20  (pixel coords)
 ├── segments.csv      # t_unix_start, t_unix_end, label
 │                     #   brushing labels: {upper_left, upper_right,
 │                     #                     lower_left, lower_right}
@@ -107,6 +108,27 @@ be recovered once it's not on disk. Pass `--no-keypoints` to opt out
 ~50 MB/hour). The upstream ONNX hand-landmark model returns 2D pixel
 coordinates only — there is no z dimension.
 
+**Per-hand row layout.** Both `keypoints.csv` and `angles.csv` write
+one row per detected hand per frame, with a `hand` column ("L" or
+"R"). During the brushing phase the worker tracks one hand only
+(legacy single-hand behavior, matches `pi_deploy`); during the
+negative-activity phase it tracks up to two hands because activities
+like washing face naturally involve both. So a frame produces:
+
+* 1 row when no hand is detected (placeholder, blank `hand` column,
+  `valid=0` in angles)
+* 1 row when one hand is detected (brushing phase, or activities with
+  one hand visible)
+* 2 rows when two hands are detected (activities phase, both visible)
+
+To slice for the brushing classifier (which expects the IMU-wearing
+hand only), filter by the recorded `imu_wrist` from `metadata.json`:
+
+```python
+kp = pd.read_csv("keypoints.csv")
+brushing_only = kp[kp.hand == imu_wrist]   # "L" or "R"
+```
+
 ## Hardware
 
 | Stream  | Device                       | Driver                      |
@@ -120,13 +142,19 @@ The hand-pose pipeline reuses the palm + landmark ONNX models already
 under `pi_deploy/model/`. No model files are duplicated.
 
 **We do not run toothbrush CNN detection here.** Data collection is
-ground-truth capture, not live inference. All three angles in
+ground-truth capture, not live inference. The two angles in
 `angles.csv` are derived purely from the 21 hand landmarks:
 
-* `wrist_pitch_deg` — angle of `wrist → middle MCP`.
-* `wrist_roll_deg`  — angle of `index MCP → pinky MCP`.
-* `brush_yaw_deg`   — angle of `index MCP → index tip` (proxy for the
-  direction the brush head points, assuming a normal pen-style grip).
+* `wrist_pitch_deg` — angle of `wrist → middle MCP` in the image plane.
+* `wrist_roll_deg`  — angle of `index MCP → pinky MCP` (the across-
+  knuckle line, which is parallel to a held brush handle in a normal
+  closed-fist grip).
+
+A previous `brush_yaw_deg` column was removed: it derived from
+`index_mcp → index_tip`, but under a real brushing grip the index
+finger curls around the handle, so that vector points nowhere near
+the brush. The MLP can rediscover any useful brush-axis feature from
+the raw landmark coordinates in `keypoints.csv`.
 
 ## IMU orientation
 

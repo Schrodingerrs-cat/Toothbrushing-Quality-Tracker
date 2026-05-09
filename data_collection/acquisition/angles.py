@@ -8,11 +8,22 @@ The video recorder calls `enqueue(frame, frame_index, t_unix)` from
 its capture thread; we hand the work off to an internal worker so the
 recorder is never blocked by ONNX inference.
 
-Output: `angles.csv` with three derived angles aimed at brushing
-analysis. `keypoints.csv` dumps all 21 × (x, y) per frame — pixel
-coordinates in the source video frame. The upstream ONNX hand-landmark
-model returns 2D pixel coordinates only (no z); see
-`pi_deploy/model/hand_landmark/hand_landmark.py`.
+Per-phase hand cardinality: `set_max_hands(n)` toggles how many palm
+candidates the worker tracks. Brushing phase uses 1 (one-handed task,
+matches the legacy pipeline). The negative-activity phase uses 2,
+because activities like washing face / drinking water / combing hair
+naturally involve both hands in frame.
+
+Output schema (both files):
+  `angles.csv`  — t_unix, frame_index, hand,
+                  wrist_pitch_deg, wrist_roll_deg, valid
+  `keypoints.csv` — t_unix, frame_index, hand, x0, y0, ..., x20, y20
+
+`hand` is "L" or "R" when a hand is detected; empty string for the
+single placeholder row written when no hands are detected at all in
+that frame. So a frame produces 1 row (no detection or one-hand mode)
+or up to 2 rows (two-hand mode, both hands visible). Pixel coordinates
+are in the source video frame; the upstream model is 2D-only.
 """
 
 from __future__ import annotations
@@ -56,8 +67,8 @@ def _load_pipeline(cfg: AnglesConfig):
     return palm, lm, rotate_and_crop_rectangle
 
 
-def _compute_angles(landmarks: np.ndarray) -> tuple[float, float, float]:
-    """Three angles useful for brushing analysis, all in degrees.
+def _compute_angles(landmarks: np.ndarray) -> tuple[float, float]:
+    """Two angles useful for brushing analysis, both in degrees.
 
     landmarks : (21, 2) — image-pixel coords from the upstream ONNX
                 hand-landmark model. No z dimension.
@@ -66,26 +77,27 @@ def _compute_angles(landmarks: np.ndarray) -> tuple[float, float, float]:
     -------
     pitch : angle of (wrist → middle MCP) above the image-X axis.
             +ve = pointing up, -ve = pointing down. range [-180, 180].
-    roll  : angle of (index MCP → pinky MCP) line. Captures hand roll
-            about the forearm axis. 0° = horizontal across the image.
-    brush_yaw : direction of the (index MCP → index tip) line projected
-            onto the image plane — proxy for which way the brush head
-            is pointed. 0° = right, 90° = up.
+    roll  : angle of (index MCP → pinky MCP) line — the across-palm
+            knuckle line, which is *parallel to a held brush handle*
+            in a normal closed-fist grip. 0° = horizontal across the
+            image.
+
+    `brush_yaw` (the old `idx_mcp → idx_tip` vector) was removed: under
+    a real brushing grip the index finger curls around the handle, so
+    that vector points nowhere near where the brush points. The
+    across-knuckle `roll` line is the geometrically correct proxy.
     """
     wrist = landmarks[0, :2]
     mid_mcp = landmarks[9, :2]
     idx_mcp = landmarks[5, :2]
     pky_mcp = landmarks[17, :2]
-    idx_tip = landmarks[8, :2]
 
     pitch_v = mid_mcp - wrist
     roll_v = pky_mcp - idx_mcp
-    brush_v = idx_tip - idx_mcp
 
     pitch = degrees(math.atan2(-pitch_v[1], pitch_v[0]))   # invert y → screen up
     roll = degrees(math.atan2(-roll_v[1], roll_v[0]))
-    brush_yaw = degrees(math.atan2(-brush_v[1], brush_v[0]))
-    return pitch, roll, brush_yaw
+    return pitch, roll
 
 
 class AnglesExtractor:
@@ -103,8 +115,15 @@ class AnglesExtractor:
         self._palm = None
         self._lm = None
         self._rotate_crop = None
-        self._cached_hand = None
+        # Cached palm detections, oldest valid for `palm_every_n` frames.
+        # List of palm tuples `(sqn_rr_size, rotation, cx_norm, cy_norm)`.
+        # Length is capped by `_max_hands`.
+        self._cached_hands: list = []
         self._frame_idx_for_cached = -1
+        # Cardinality of hands the worker tracks per frame. 1 for the
+        # brushing phase (legacy behavior), 2 for activity phase. Toggle
+        # at runtime via `set_max_hands(n)`.
+        self._max_hands = 1
 
         self._csv_fh = None
         self._csv: Optional[csv.writer] = None
@@ -114,9 +133,11 @@ class AnglesExtractor:
         self._thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._latest: Optional[tuple[float, float, float]] = None
-        self._latest_landmarks: Optional[np.ndarray] = None
-        self._latest_landmarks_t: float = 0.0
+        # Latest per-hand state, keyed by "L" or "R". Empty when no hand
+        # detected in the freshness window.
+        self._latest_per_hand: dict[str, np.ndarray] = {}
+        self._latest_angles_per_hand: dict[str, tuple[float, float]] = {}
+        self._latest_t_per_hand: dict[str, float] = {}
         self.frames_processed = 0
         self._write_csv = True
         # Wall-clock barrier set when a recording session starts. The
@@ -148,13 +169,13 @@ class AnglesExtractor:
             self._csv_fh = open(self.out_dir / "angles.csv", "w", newline="")
             self._csv = csv.writer(self._csv_fh)
             self._csv.writerow(
-                ["t_unix", "frame_index", "wrist_pitch_deg",
-                 "wrist_roll_deg", "brush_yaw_deg", "valid"]
+                ["t_unix", "frame_index", "hand",
+                 "wrist_pitch_deg", "wrist_roll_deg", "valid"]
             )
             if self.cfg.save_keypoints:
                 self._kp_fh = open(self.out_dir / "keypoints.csv", "w", newline="")
                 self._kp = csv.writer(self._kp_fh)
-                header = ["t_unix", "frame_index"]
+                header = ["t_unix", "frame_index", "hand"]
                 for i in range(21):
                     header += [f"x{i}", f"y{i}"]
                 self._kp.writerow(header)
@@ -186,13 +207,13 @@ class AnglesExtractor:
         self._csv_fh = open(self.out_dir / "angles.csv", "w", newline="")
         self._csv = csv.writer(self._csv_fh)
         self._csv.writerow(
-            ["t_unix", "frame_index", "wrist_pitch_deg",
-             "wrist_roll_deg", "brush_yaw_deg", "valid"]
+            ["t_unix", "frame_index", "hand",
+             "wrist_pitch_deg", "wrist_roll_deg", "valid"]
         )
         if self.cfg.save_keypoints:
             self._kp_fh = open(self.out_dir / "keypoints.csv", "w", newline="")
             self._kp = csv.writer(self._kp_fh)
-            header = ["t_unix", "frame_index"]
+            header = ["t_unix", "frame_index", "hand"]
             for i in range(21):
                 header += [f"x{i}", f"y{i}"]
             self._kp.writerow(header)
@@ -225,22 +246,57 @@ class AnglesExtractor:
         except queue.Full:
             pass
 
-    def latest(self) -> Optional[tuple[float, float, float]]:
-        with self._lock:
-            return self._latest
+    def set_max_hands(self, n: int) -> None:
+        """Toggle how many palm candidates the worker tracks per frame.
 
-    def latest_landmarks(self, max_age_s: float = 0.5) -> Optional[np.ndarray]:
-        """21x3 landmark array in image-pixel coords, or None if stale/missing.
-
-        Used by the live overlay so the operator can verify the ONNX
-        pipeline is actually picking up their hand.
+        1 = legacy single-hand mode (brushing). 2 = both hands (negative-
+        activity phase). Cheap to flip mid-session — palm detector is
+        cardinality-agnostic; only the post-process slice changes.
         """
+        n = max(1, min(2, int(n)))
         with self._lock:
-            if self._latest_landmarks is None:
-                return None
-            if (now() - self._latest_landmarks_t) > max_age_s:
-                return None
-            return self._latest_landmarks.copy()
+            if n != self._max_hands:
+                self._max_hands = n
+                # Drop the cached hands so the next frame re-runs palm at
+                # the new cardinality, instead of carrying old single-hand
+                # caches into a two-hand window (or vice-versa).
+                self._cached_hands = []
+
+    def latest(self) -> Optional[tuple[float, float]]:
+        """Latest (pitch, roll) for *some* hand — first available. Live overlay only."""
+        with self._lock:
+            for v in self._latest_angles_per_hand.values():
+                return v
+            return None
+
+    def latest_landmarks(
+        self, max_age_s: float = 0.5
+    ) -> dict[str, np.ndarray]:
+        """Per-hand landmark arrays in image-pixel coords, fresher than max_age_s.
+
+        Returns a dict keyed by "L"/"R" (empty if no hands detected
+        recently). Used by the live overlay so the operator can verify
+        the ONNX pipeline is actually picking up their hand(s).
+        """
+        out: dict[str, np.ndarray] = {}
+        with self._lock:
+            cutoff = now() - max_age_s
+            for hand, lm in self._latest_per_hand.items():
+                if self._latest_t_per_hand.get(hand, 0.0) >= cutoff:
+                    out[hand] = lm.copy()
+        return out
+
+    def latest_angles_per_hand(
+        self, max_age_s: float = 0.5
+    ) -> dict[str, tuple[float, float]]:
+        """Per-hand (pitch, roll) tuples, freshness-filtered."""
+        out: dict[str, tuple[float, float]] = {}
+        with self._lock:
+            cutoff = now() - max_age_s
+            for hand, ang in self._latest_angles_per_hand.items():
+                if self._latest_t_per_hand.get(hand, 0.0) >= cutoff:
+                    out[hand] = ang
+        return out
 
     # -------- worker --------
 
@@ -276,46 +332,57 @@ class AnglesExtractor:
         # frames that were already in flight when CSVs were opened.
         if self._record_start_t is not None and t < self._record_start_t:
             return
-        run_palm = (idx % self.cfg.palm_every_n == 0) or self._cached_hand is None
+
+        with self._lock:
+            max_hands = self._max_hands
+        run_palm = (
+            (idx % self.cfg.palm_every_n == 0)
+            or len(self._cached_hands) == 0
+        )
         if run_palm:
             try:
                 hands = self._palm(frame)  # type: ignore[misc]
             except Exception as e:
                 self.error = f"palm: {e}"
                 hands = []
-            self._cached_hand = hands[0] if len(hands) > 0 else None
+            self._cached_hands = list(hands[:max_hands])
             self._frame_idx_for_cached = idx
 
-        if self._cached_hand is None:
+        if not self._cached_hands:
             self._write_invalid(idx, t)
             return
 
         # Mirror pi_deploy/run.py bbox math exactly — int pixel coords
         # with explicit clamping to image bounds. Keeping this in sync
         # with pi_deploy means the landmark model sees identically
-        # framed crops to inference at deploy time.
-        sqn_rr_size, rotation, sqn_rr_center_x, sqn_rr_center_y = self._cached_hand
-        cx = int(sqn_rr_center_x * cap_w)
-        cy = int(sqn_rr_center_y * cap_h)
-        xmin = int((sqn_rr_center_x - (sqn_rr_size / 2)) * cap_w)
-        xmax = int((sqn_rr_center_x + (sqn_rr_size / 2)) * cap_w)
-        ymin = int((sqn_rr_center_y - (sqn_rr_size * wh_ratio / 2)) * cap_h)
-        ymax = int((sqn_rr_center_y + (sqn_rr_size * wh_ratio / 2)) * cap_h)
-        xmin = max(0, xmin); xmax = min(cap_w, xmax)
-        ymin = max(0, ymin); ymax = min(cap_h, ymax)
-        rects = np.asarray(
-            [[cx, cy, (xmax - xmin), (ymax - ymin), math.degrees(rotation)]],
-            dtype=np.float32,
-        )
+        # framed crops to inference at deploy time. Stack rects across
+        # cached hands so the landmark model can batch.
+        rects_rows = []
+        for cached in self._cached_hands:
+            sqn_rr_size, rotation, sqn_rr_center_x, sqn_rr_center_y = cached
+            cx = int(sqn_rr_center_x * cap_w)
+            cy = int(sqn_rr_center_y * cap_h)
+            xmin = int((sqn_rr_center_x - (sqn_rr_size / 2)) * cap_w)
+            xmax = int((sqn_rr_center_x + (sqn_rr_size / 2)) * cap_w)
+            ymin = int((sqn_rr_center_y - (sqn_rr_size * wh_ratio / 2)) * cap_h)
+            ymax = int((sqn_rr_center_y + (sqn_rr_size * wh_ratio / 2)) * cap_h)
+            xmin = max(0, xmin); xmax = min(cap_w, xmax)
+            ymin = max(0, ymin); ymax = min(cap_h, ymax)
+            rects_rows.append(
+                [cx, cy, (xmax - xmin), (ymax - ymin), math.degrees(rotation)]
+            )
+        rects = np.asarray(rects_rows, dtype=np.float32)
         try:
             crops = self._rotate_crop(  # type: ignore[misc]
                 image=frame, rects_tmp=rects,
                 operation_when_cropping_out_of_range="padding",
             )
-            if len(crops) == 0 or crops[0].size == 0:
+            if len(crops) == 0 or any(c.size == 0 for c in crops):
                 self._write_invalid(idx, t)
                 return
-            landmarks_list, _ = self._lm(images=crops, rects=rects)  # type: ignore[misc]
+            landmarks_list, lr_meta = self._lm(  # type: ignore[misc]
+                images=crops, rects=rects
+            )
         except Exception as e:
             self.error = f"landmark: {e}"
             self._write_invalid(idx, t)
@@ -325,29 +392,60 @@ class AnglesExtractor:
             self._write_invalid(idx, t)
             return
 
-        lm = np.asarray(landmarks_list[0], dtype=np.float64)
-        pitch, roll, yaw = _compute_angles(lm)
+        # Per-hand processing. lr_meta[i] is
+        #   [rotated_image_width, rotated_image_height, 0=left | 1=right]
+        per_hand_results: dict[str, tuple[np.ndarray, tuple[float, float]]] = {}
+        for i, lm_raw in enumerate(landmarks_list):
+            lm = np.asarray(lm_raw, dtype=np.float64)
+            try:
+                hand_label = "L" if float(lr_meta[i][2]) < 0.5 else "R"
+            except (IndexError, TypeError):
+                hand_label = "R"  # safe default
+            pitch, roll = _compute_angles(lm)
+            # If both detections collapse to the same label (rare, but
+            # the ONNX classifier sometimes mispredicts), keep the one
+            # with the larger palm bbox — almost always the closer hand.
+            if hand_label in per_hand_results:
+                prev_lm, _ = per_hand_results[hand_label]
+                prev_size = (prev_lm[:, 0].ptp() + prev_lm[:, 1].ptp())
+                this_size = (lm[:, 0].ptp() + lm[:, 1].ptp())
+                if this_size <= prev_size:
+                    continue
+            per_hand_results[hand_label] = (lm, (pitch, roll))
+
+        # Publish the latest snapshot. Keys not in this frame are
+        # dropped — `latest_landmarks(max_age_s=…)` will then skip them
+        # naturally. This avoids stale ghosts on the overlay.
         with self._lock:
-            self._latest = (pitch, roll, yaw)
-            self._latest_landmarks = lm
-            self._latest_landmarks_t = t
-        if self._csv is not None:
-            self._csv.writerow(
-                [f"{t:.6f}", idx, f"{pitch:.3f}", f"{roll:.3f}",
-                 f"{yaw:.3f}", 1]
-            )
-        if self._kp is not None:
-            row = [f"{t:.6f}", idx]
-            for p in lm:
-                row += [f"{p[0]:.3f}", f"{p[1]:.3f}"]
-            self._kp.writerow(row)
+            self._latest_per_hand = {h: r[0] for h, r in per_hand_results.items()}
+            self._latest_angles_per_hand = {h: r[1] for h, r in per_hand_results.items()}
+            self._latest_t_per_hand = {h: t for h in per_hand_results}
+
+        # Write one row per detected hand into both CSVs.
+        for hand_label, (lm, (pitch, roll)) in per_hand_results.items():
+            if self._csv is not None:
+                self._csv.writerow(
+                    [f"{t:.6f}", idx, hand_label,
+                     f"{pitch:.3f}", f"{roll:.3f}", 1]
+                )
+            if self._kp is not None:
+                row = [f"{t:.6f}", idx, hand_label]
+                for p in lm:
+                    row += [f"{p[0]:.3f}", f"{p[1]:.3f}"]
+                self._kp.writerow(row)
         self.frames_processed += 1
 
     def _write_invalid(self, idx: int, t: float) -> None:
+        """No hands detected this frame — write a single placeholder row.
+
+        Empty `hand` column distinguishes "we tried, no hand" from
+        "we didn't try" (the latter wouldn't have a row at all).
+        """
         with self._lock:
-            self._latest_landmarks = None
+            self._latest_per_hand = {}
+            self._latest_angles_per_hand = {}
+            self._latest_t_per_hand = {}
         if self._csv is not None:
             self._csv.writerow([f"{t:.6f}", idx, "", "", "", 0])
-        # Keep keypoints.csv row-aligned with angles.csv (one row per enqueued frame).
         if self._kp is not None:
-            self._kp.writerow([f"{t:.6f}", idx] + [""] * (21 * 2))
+            self._kp.writerow([f"{t:.6f}", idx, ""] + [""] * (21 * 2))
