@@ -53,8 +53,10 @@ def parse_args() -> argparse.Namespace:
                    help="Drop the cached MAC and BLE-scan fresh (use after swapping puck)")
     p.add_argument("--output", type=Path, default=None,
                    help="Output root directory")
-    p.add_argument("--keypoints", action="store_true",
-                   help="Also save all 21 hand keypoints per frame")
+    p.add_argument("--keypoints", dest="keypoints", action="store_true", default=None,
+                   help="Save all 21 hand keypoints per frame (default: on)")
+    p.add_argument("--no-keypoints", dest="keypoints", action="store_false",
+                   help="Skip saving keypoints.csv (angles.csv only)")
     return p.parse_args()
 
 
@@ -104,8 +106,8 @@ def build_config(args: argparse.Namespace) -> AppConfig:
 
     if args.output is not None:
         cfg.output_root = args.output
-    if args.keypoints:
-        cfg.angles.save_keypoints = True
+    if args.keypoints is not None:
+        cfg.angles.save_keypoints = args.keypoints
     cfg.output_root.mkdir(parents=True, exist_ok=True)
     return cfg
 

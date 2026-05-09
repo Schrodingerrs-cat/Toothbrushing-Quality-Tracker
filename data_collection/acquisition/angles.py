@@ -116,6 +116,13 @@ class AnglesExtractor:
         self._latest_landmarks_t: float = 0.0
         self.frames_processed = 0
         self._write_csv = True
+        # Wall-clock barrier set when a recording session starts. The
+        # worker drops any frame whose capture timestamp is earlier
+        # than this, so preview-mode frames that were already in the
+        # queue (or already in flight inside _process_one's heavy ONNX
+        # call) cannot leak into the start of angles.csv / keypoints.csv
+        # with phantom frame_index values.
+        self._record_start_t: Optional[float] = None
 
     # -------- public API --------
 
@@ -133,6 +140,7 @@ class AnglesExtractor:
 
         self._write_csv = write_csv
         if write_csv:
+            self._record_start_t = now()
             self.out_dir.mkdir(parents=True, exist_ok=True)
             self._csv_fh = open(self.out_dir / "angles.csv", "w", newline="")
             self._csv = csv.writer(self._csv_fh)
@@ -161,6 +169,16 @@ class AnglesExtractor:
         """
         if self._write_csv or self._thread is None:
             return
+        # Drop preview-mode frames that are queued or in flight. Combined
+        # with the _record_start_t barrier checked in _process_one, this
+        # prevents phantom rows at the start of angles.csv / keypoints.csv.
+        self._record_start_t = now()
+        try:
+            while True:
+                self._q.get_nowait()
+        except queue.Empty:
+            pass
+        self.frames_processed = 0
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._csv_fh = open(self.out_dir / "angles.csv", "w", newline="")
         self._csv = csv.writer(self._csv_fh)
@@ -250,6 +268,11 @@ class AnglesExtractor:
         wh_ratio: float,
     ) -> None:
         frame, idx, t = item
+        # Drop frames captured before the recording barrier. Combined with
+        # the queue drain in begin_recording(), this rejects preview-mode
+        # frames that were already in flight when CSVs were opened.
+        if self._record_start_t is not None and t < self._record_start_t:
+            return
         run_palm = (idx % self.cfg.palm_every_n == 0) or self._cached_hand is None
         if run_palm:
             try:
@@ -322,3 +345,6 @@ class AnglesExtractor:
             self._latest_landmarks = None
         if self._csv is not None:
             self._csv.writerow([f"{t:.6f}", idx, "", "", "", 0])
+        # Keep keypoints.csv row-aligned with angles.csv (one row per enqueued frame).
+        if self._kp is not None:
+            self._kp.writerow([f"{t:.6f}", idx] + [""] * (21 * 3))

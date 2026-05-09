@@ -20,6 +20,7 @@ the canonical quadrant key.
 
 from __future__ import annotations
 
+import random
 from typing import Optional
 
 from PyQt5.QtCore import Qt, QTimer, pyqtSignal
@@ -43,15 +44,22 @@ from .widgets import (
 )
 
 
-# Visual layout for the 2×2 grid. Mirrors the participant's view of
-# their own mouth: upper row = upper jaw, left column = participant's
-# left side as seen in the (already mirrored) camera.
-_TILE_POSITIONS: dict[str, tuple[int, int]] = {
-    "upper_left":  (0, 0),
-    "upper_right": (0, 1),
-    "lower_left":  (1, 0),
-    "lower_right": (1, 1),
-}
+# Grid slot coordinates for a 2×2 tile layout. The mapping from
+# quadrant key -> slot is randomized per session (see
+# `_random_tile_layout`) so a participant's habitual click pattern
+# (e.g., always upper-left first) cannot leak into the labels via any
+# slowly-drifting feature. The chosen mapping is recorded in
+# metadata.json so post-hoc analysis can audit position bias.
+_GRID_SLOTS: tuple[tuple[int, int], ...] = (
+    (0, 0), (0, 1), (1, 0), (1, 1),
+)
+
+
+def _random_tile_layout() -> dict[str, tuple[int, int]]:
+    keys = [k for k, _ in QUADRANTS]
+    slots = list(_GRID_SLOTS)
+    random.shuffle(slots)
+    return dict(zip(keys, slots))
 
 
 class LabeledSessionPage(QWidget):
@@ -84,6 +92,7 @@ class LabeledSessionPage(QWidget):
         self._countdown_left = 0
         self._window_started_mono: Optional[float] = None
         self._tiles: dict[str, QuadrantTile] = {}
+        self._tile_layout: dict[str, tuple[int, int]] = _random_tile_layout()
 
         self._build_ui()
         self._wire()
@@ -124,7 +133,8 @@ class LabeledSessionPage(QWidget):
         sub = QLabel(
             f"Tap a quadrant below, then brush it for "
             f"{int(self.cfg.protocol.seconds_per_region)} seconds. "
-            "You can repeat any quadrant; the order is up to you."
+            "You can repeat any quadrant; the order is up to you. "
+            "Tile positions are shuffled each session — read the labels."
         )
         sub.setWordWrap(True)
         sub.setStyleSheet(f"color: {PALETTE['text_dim']}; font-size: 13px;")
@@ -166,7 +176,7 @@ class LabeledSessionPage(QWidget):
             tile.set_target(self.cfg.protocol.seconds_per_region)
             tile.chosen.connect(self._on_quadrant_chosen)
             self._tiles[key] = tile
-            r, c = _TILE_POSITIONS[key]
+            r, c = self._tile_layout[key]
             grid.addWidget(tile, r, c)
         lay.addWidget(tiles_widget, stretch=3)
 
@@ -306,6 +316,8 @@ class LabeledSessionPage(QWidget):
         except Exception as e:
             QMessageBox.critical(self, "Session create failed", str(e))
             return False
+
+        self.session.tile_layout = dict(self._tile_layout)
 
         out = self.session.root
         self.video.out_dir = out
@@ -454,7 +466,9 @@ class LabeledSessionPage(QWidget):
                 "microphone": {"index": self.cfg.audio.device_index,
                                "sample_rate": self.cfg.audio.sample_rate},
                 "imu": {"mac": self.cfg.imu.mac_address,
-                        "connected": self.imu.connected},
+                        "connected": self.imu.connected,
+                        "sample_count": self.imu.sample_count,
+                        "last_sample_t": self.imu.last_sample_t},
             }
             meta = self.session.finalize(devices=devices, durations=durations)
             covered = sum(1 for t in self._tiles.values() if t.is_done())

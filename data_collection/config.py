@@ -60,7 +60,7 @@ class AnglesConfig:
     landmark_model: Path = PI_DEPLOY / "model" / "hand_landmark" / "hand_landmark_sparse_Nx3x224x224.onnx"
     detection_confidence: float = 0.6
     palm_every_n: int = 5            # rerun palm detection every N frames
-    save_keypoints: bool = False     # if True, dump 21x3 per frame too
+    save_keypoints: bool = True      # dump 21x3 per frame; --no-keypoints disables
 
 
 # Canonical 4-quadrant labels. Keep in sync with ui.labeled_session and

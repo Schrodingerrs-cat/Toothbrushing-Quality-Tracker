@@ -83,6 +83,7 @@ class ImuRecorder:
         self._csv_fh = None
         self._csv: Optional[csv.writer] = None
         self._cb_ref = None              # MUST stay alive (see module docstring)
+        self._disconnect_cb_ref = None   # ditto for the disconnect handler
         self._processor_ref = None
         self._lock = threading.Lock()
         # 6-axis raw + 3-axis derived orientation (roll, pitch, yaw deg).
@@ -217,6 +218,16 @@ class ImuRecorder:
         FnVoid_VoidP_DataP = sdk["FnVoid_VoidP_DataP"]
 
         dev = MetaWear(mac)
+
+        # Detect mid-session BLE drops. Without this, `self.connected` only
+        # ever flips back on explicit stop(), so a session that lost the
+        # puck halfway through still reports connected=True in metadata.
+        # Cross-check with `last_sample_t` / `sample_count` to spot drops.
+        def _on_disconnect(status):
+            self.connected = False
+        dev.on_disconnect = _on_disconnect
+        self._disconnect_cb_ref = _on_disconnect
+
         try:
             dev.connect()
         except Exception:
@@ -287,11 +298,15 @@ class ImuRecorder:
                     row[2], row[3], row[4] = float(v.x), float(v.y), float(v.z)
                 else:
                     row[5], row[6], row[7] = float(v.x), float(v.y), float(v.z)
-                if self._csv is not None:
-                    try:
-                        self._csv.writerow(row)
-                    except Exception:
-                        pass
+                # Lock the CSV write against teardown — _close_csv() runs on
+                # the UI thread and can null self._csv while a BLE callback
+                # is mid-write.
+                with self._lock:
+                    if self._csv is not None:
+                        try:
+                            self._csv.writerow(row)
+                        except Exception:
+                            pass
             return _cb
 
         # NB: keep the Python refs alive on self — see module docstring.
@@ -335,7 +350,8 @@ class ImuRecorder:
         self._close_csv()
 
     def _close_csv(self) -> None:
-        if self._csv_fh is not None:
-            self._csv_fh.close()
-            self._csv_fh = None
-            self._csv = None
+        with self._lock:
+            if self._csv_fh is not None:
+                self._csv_fh.close()
+                self._csv_fh = None
+                self._csv = None
