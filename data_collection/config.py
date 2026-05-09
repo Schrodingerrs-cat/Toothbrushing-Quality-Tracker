@@ -73,6 +73,19 @@ QUADRANTS: tuple[tuple[str, str], ...] = (
 )
 
 
+# Optional negative-activity phase. After all four quadrants are
+# completed in a session, the UI offers these as labeled "what else
+# might happen in a bathroom" recordings. For the brushing-gate task
+# they all roll up to `not_brushing`; the activity-specific labels are
+# preserved in segments.csv so future human-activity-recognition work
+# can use the same data without re-collection.
+NEGATIVE_ACTIVITIES: tuple[tuple[str, str], ...] = (
+    ("drinking_water", "Drinking water"),
+    ("washing_face",   "Washing face"),
+    ("combing_hair",   "Combing hair"),
+)
+
+
 @dataclass
 class ProtocolConfig:
     # Default brushing window length per quadrant. The user controls the

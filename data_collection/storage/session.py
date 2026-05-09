@@ -48,6 +48,8 @@ class Session:
     # Maps quadrant key -> (row, col) in the picker grid for THIS session.
     # Randomized per session so habit-based pick order can't leak into labels.
     tile_layout: dict[str, tuple[int, int]] = field(default_factory=dict)
+    # Same idea for the post-brushing negative-activity phase.
+    activity_layout: dict[str, tuple[int, int]] = field(default_factory=dict)
 
     @classmethod
     def create(cls, cfg: AppConfig, participant_id: str, eye_blur: bool,
@@ -121,6 +123,7 @@ class Session:
                  "t_unix_end": s.t_end} for s in self.segments
             ],
             "tile_layout": {k: list(v) for k, v in self.tile_layout.items()},
+            "activity_layout": {k: list(v) for k, v in self.activity_layout.items()},
             "notes": self.notes,
         }
         meta_path = self.root / "metadata.json"

@@ -1,21 +1,29 @@
 """Labeled brushing-collection page.
 
-Two visual states inside this page:
+Visual states inside this page:
 
-  IDLE      — 2×2 grid of large quadrant tiles + small live preview +
-              "Finish session" button. Functions as both the picker
-              and the pause-between-sectors screen.
+  IDLE       — tile grid + small live preview + "Finish session" button.
+               Two grid contents:
+                 * QUADRANTS phase — 2×2 of brushing-quadrant tiles.
+                 * ACTIVITIES phase — 1×3 of negative-activity tiles
+                   (drinking water, washing face, combing hair). The
+                   page auto-progresses to this phase once all four
+                   quadrants are completed.
 
-  BRUSHING  — large flashing prompt + big countdown + live camera
-              preview WITH ONNX overlay + live audio meter + live
-              accel/gyro plots + roll/pitch/yaw readout. Same widgets
-              as the device-check page, so the participant can confirm
-              every modality is recording. 3-2-1 lead-in lets them get
-              the brush in position.
+  BRUSHING   — large flashing prompt + big countdown + live camera
+               preview WITH ONNX overlay + live audio meter + live
+               accel/gyro plots + roll/pitch/yaw readout. Same widgets
+               as the device-check page, so the participant can confirm
+               every modality is recording. 3-2-1 lead-in lets them get
+               positioned (also used for the activity windows so the
+               participant has time to start the activity).
 
 All four modalities record continuously from when this page opens
-until Finish. Tagged brushing windows are written to segments.csv with
-the canonical quadrant key.
+until Finish. Tagged windows are written to segments.csv with the
+canonical key — quadrants in the brushing phase, activity names in the
+negative phase. For the brushing-gate task the activity labels all
+roll up to `not_brushing`; the activity-specific labels are preserved
+for future human-activity-recognition work.
 """
 
 from __future__ import annotations
@@ -33,7 +41,7 @@ from ..acquisition.angles import AnglesExtractor
 from ..acquisition.audio import AudioRecorder
 from ..acquisition.imu import ImuRecorder
 from ..acquisition.video import VideoRecorder
-from ..config import AppConfig, QUADRANTS
+from ..config import AppConfig, NEGATIVE_ACTIVITIES, QUADRANTS
 from ..storage.session import Session
 from ..utils.clock import monotonic_now
 from .consent_dialog import ConsentResult
@@ -44,8 +52,8 @@ from .widgets import (
 )
 
 
-# Grid slot coordinates for a 2×2 tile layout. The mapping from
-# quadrant key -> slot is randomized per session (see
+# Grid slot coordinates for a 2×2 brushing-quadrant tile layout. The
+# mapping from quadrant key -> slot is randomized per session (see
 # `_random_tile_layout`) so a participant's habitual click pattern
 # (e.g., always upper-left first) cannot leak into the labels via any
 # slowly-drifting feature. The chosen mapping is recorded in
@@ -54,10 +62,23 @@ _GRID_SLOTS: tuple[tuple[int, int], ...] = (
     (0, 0), (0, 1), (1, 0), (1, 1),
 )
 
+# Same idea, different shape: 1×3 row for the three negative-activity
+# tiles. Randomized per session for the same reason.
+_ACTIVITY_GRID_SLOTS: tuple[tuple[int, int], ...] = (
+    (0, 0), (0, 1), (0, 2),
+)
+
 
 def _random_tile_layout() -> dict[str, tuple[int, int]]:
     keys = [k for k, _ in QUADRANTS]
     slots = list(_GRID_SLOTS)
+    random.shuffle(slots)
+    return dict(zip(keys, slots))
+
+
+def _random_activity_layout() -> dict[str, tuple[int, int]]:
+    keys = [k for k, _ in NEGATIVE_ACTIVITIES]
+    slots = list(_ACTIVITY_GRID_SLOTS)
     random.shuffle(slots)
     return dict(zip(keys, slots))
 
@@ -92,7 +113,12 @@ class LabeledSessionPage(QWidget):
         self._countdown_left = 0
         self._window_started_mono: Optional[float] = None
         self._tiles: dict[str, QuadrantTile] = {}
+        self._activity_tiles: dict[str, QuadrantTile] = {}
         self._tile_layout: dict[str, tuple[int, int]] = _random_tile_layout()
+        self._activity_layout: dict[str, tuple[int, int]] = _random_activity_layout()
+        # Phase: "quadrants" (the 4 brushing tiles) → "activities" (the 3
+        # negative tiles). Auto-progresses once all 4 quadrants are done.
+        self._phase: str = "quadrants"
 
         self._build_ui()
         self._wire()
@@ -130,15 +156,10 @@ class LabeledSessionPage(QWidget):
         head.addWidget(self.session_label)
         outer.addLayout(head)
 
-        sub = QLabel(
-            f"Tap a quadrant below, then brush it for "
-            f"{int(self.cfg.protocol.seconds_per_region)} seconds. "
-            "You can repeat any quadrant; the order is up to you. "
-            "Tile positions are shuffled each session — read the labels."
-        )
-        sub.setWordWrap(True)
-        sub.setStyleSheet(f"color: {PALETTE['text_dim']}; font-size: 13px;")
-        outer.addWidget(sub)
+        self.sub = QLabel(self._sub_text_for_phase("quadrants"))
+        self.sub.setWordWrap(True)
+        self.sub.setStyleSheet(f"color: {PALETTE['text_dim']}; font-size: 13px;")
+        outer.addWidget(self.sub)
 
         # Body — two-page stack: idle picker / active brushing window
         self.stack = QStackedWidget()
@@ -162,23 +183,58 @@ class LabeledSessionPage(QWidget):
         footer.addWidget(self.btn_done)
         outer.addLayout(footer)
 
+    def _sub_text_for_phase(self, phase: str) -> str:
+        secs = int(self.cfg.protocol.seconds_per_region)
+        if phase == "quadrants":
+            return (
+                f"Tap a quadrant below, then brush it for {secs} seconds. "
+                "You can repeat any quadrant; the order is up to you. "
+                "Tile positions are shuffled each session — read the labels."
+            )
+        # activities phase
+        return (
+            f"Brushing complete! Now please pick an activity below "
+            f"and do it for {secs} seconds. Tile positions are shuffled — "
+            "read the labels."
+        )
+
     def _build_idle_page(self) -> QWidget:
         page = QWidget()
         lay = QHBoxLayout(page)
         lay.setSpacing(16)
 
-        # LEFT: 2×2 quadrant grid
-        tiles_widget = QWidget()
-        grid = QGridLayout(tiles_widget)
-        grid.setSpacing(14)
+        # LEFT: stacked tile grids — quadrants (phase 1) and activities
+        # (phase 2). Same QHBoxLayout slot, swap by setCurrentIndex().
+        self.tiles_stack = QStackedWidget()
+
+        # ---- Phase 1: 2×2 brushing-quadrant grid ----
+        quad_widget = QWidget()
+        quad_grid = QGridLayout(quad_widget)
+        quad_grid.setSpacing(14)
         for key, label in QUADRANTS:
             tile = QuadrantTile(key, label)
             tile.set_target(self.cfg.protocol.seconds_per_region)
-            tile.chosen.connect(self._on_quadrant_chosen)
+            tile.chosen.connect(self._on_tile_chosen)
             self._tiles[key] = tile
             r, c = self._tile_layout[key]
-            grid.addWidget(tile, r, c)
-        lay.addWidget(tiles_widget, stretch=3)
+            quad_grid.addWidget(tile, r, c)
+        self.tiles_stack.addWidget(quad_widget)
+
+        # ---- Phase 2: 1×3 negative-activity grid ----
+        act_widget = QWidget()
+        act_grid = QGridLayout(act_widget)
+        act_grid.setSpacing(14)
+        for key, label in NEGATIVE_ACTIVITIES:
+            tile = QuadrantTile(key, label)
+            tile.set_target(self.cfg.protocol.seconds_per_region)
+            tile.chosen.connect(self._on_tile_chosen)
+            self._activity_tiles[key] = tile
+            r, c = self._activity_layout[key]
+            act_grid.addWidget(tile, r, c)
+        self.tiles_stack.addWidget(act_widget)
+
+        self.tiles_stack.setCurrentIndex(0)  # start in quadrants phase
+        lay.addWidget(self.tiles_stack, stretch=3)
 
         # RIGHT: small live preview + tip
         right_card, right_layout = make_card("Live camera")
@@ -318,6 +374,7 @@ class LabeledSessionPage(QWidget):
             return False
 
         self.session.tile_layout = dict(self._tile_layout)
+        self.session.activity_layout = dict(self._activity_layout)
 
         out = self.session.root
         self.video.out_dir = out
@@ -363,16 +420,26 @@ class LabeledSessionPage(QWidget):
 
     # ------------------------------------------------------- flow
 
-    def _on_quadrant_chosen(self, key: str) -> None:
+    def _on_tile_chosen(self, key: str) -> None:
+        """Picker click handler — works for both quadrant and activity tiles.
+
+        The label vocabulary union is `QUADRANTS + NEGATIVE_ACTIVITIES`;
+        whichever one contains the key supplies the human-readable label.
+        Phase 1 (quadrants) prompts "brush X"; phase 2 (activities)
+        prompts "do X" so the participant doesn't think we're asking
+        them to keep brushing.
+        """
         if not self._recording or self._brushing_key is not None:
             return
-        label = next((lab for k, lab in QUADRANTS if k == key), key)
+        all_labels = list(QUADRANTS) + list(NEGATIVE_ACTIVITIES)
+        label = next((lab for k, lab in all_labels if k == key), key)
         self._brushing_key = key
         self._brushing_label = label
         self._countdown_left = max(1, self.cfg.protocol.countdown_seconds)
         self.stack.setCurrentWidget(self.brushing_page)
+        verb = "brush" if self._phase == "quadrants" else "do"
         self.big_prompt.show_message(
-            f"Get ready —\nbrush  {label.upper()}",
+            f"Get ready —\n{verb}  {label.upper()}",
             color=PALETTE["warning"],
             pulsing=True,
         )
@@ -390,8 +457,9 @@ class LabeledSessionPage(QWidget):
     def _begin_brushing_window(self) -> None:
         assert self._brushing_key is not None
         self._window_started_mono = monotonic_now()
+        verb = "BRUSH" if self._phase == "quadrants" else "DO"
         self.big_prompt.show_message(
-            f"BRUSH  {(self._brushing_label or '').upper()}",
+            f"{verb}  {(self._brushing_label or '').upper()}",
             color=PALETTE["success"],
             pulsing=True,
         )
@@ -407,7 +475,8 @@ class LabeledSessionPage(QWidget):
             elapsed = min(elapsed, self.cfg.protocol.seconds_per_region)
         if self.session is not None:
             self.session.end_segment()
-        tile = self._tiles.get(self._brushing_key)
+        tile = (self._tiles.get(self._brushing_key)
+                or self._activity_tiles.get(self._brushing_key))
         if tile is not None and elapsed > 0:
             tile.add_seconds(elapsed)
 
@@ -417,11 +486,29 @@ class LabeledSessionPage(QWidget):
         self.big_prompt.stop_pulse()
         self.stack.setCurrentWidget(self.idle_page)
 
-        if completed and all(t.is_done() for t in self._tiles.values()):
+        # Auto-progress to the negative-activity phase as soon as all
+        # four brushing quadrants are completed. Operator can still hit
+        # Finish to skip the activity phase entirely.
+        if (completed and self._phase == "quadrants"
+                and all(t.is_done() for t in self._tiles.values())):
+            self._enter_activity_phase()
+        elif (completed and self._phase == "activities"
+                and all(t.is_done() for t in self._activity_tiles.values())):
             self.session_label.setText(
                 f"session: {self.session.root.name if self.session else ''}  "
-                f"•  all 4 quadrants done — click Finish to save"
+                f"•  brushing + activities done — click Finish to save"
             )
+
+    def _enter_activity_phase(self) -> None:
+        """Swap the idle picker from quadrant tiles to activity tiles."""
+        self._phase = "activities"
+        self.tiles_stack.setCurrentIndex(1)
+        self.sub.setText(self._sub_text_for_phase("activities"))
+        self.session_label.setText(
+            f"session: {self.session.root.name if self.session else ''}  "
+            f"•  brushing complete — pick a non-brushing activity, "
+            f"or hit Finish to stop"
+        )
 
     def _on_stop_window(self) -> None:
         if self._brushing_key is None:
@@ -472,10 +559,12 @@ class LabeledSessionPage(QWidget):
             }
             meta = self.session.finalize(devices=devices, durations=durations)
             covered = sum(1 for t in self._tiles.values() if t.is_done())
+            act_covered = sum(1 for t in self._activity_tiles.values() if t.is_done())
             QMessageBox.information(
                 self, "Session complete",
                 f"Saved to:\n{meta.parent}\n\n"
                 f"Quadrants completed: {covered} / {len(self._tiles)}\n"
+                f"Activities completed: {act_covered} / {len(self._activity_tiles)}\n"
                 f"Frames: {durations['video_frames']}  |  "
                 f"IMU samples: {durations['imu_samples']}\n\n"
                 "Please return the IMU device to the charger."
