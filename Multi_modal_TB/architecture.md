@@ -69,9 +69,9 @@ These are the *trained models*. Their architecture and parameter counts don't de
 
 ### 2.3 Landmark encoder (Stage 2)
 
-**Input:** 21 × (x, y, z) per camera frame, normalized: wrist `lm[0]` translated to origin, scaled by palm length `‖lm[9] − lm[0]‖`.
+**Input:** 21 × (x, y) per camera frame, normalized: wrist `lm[0]` translated to origin, scaled by palm length `‖lm[9] − lm[0]‖`. The upstream ONNX hand-landmark model returns 2D pixel coordinates only — there's no z dimension to use.
 
-**Recommended start:** single-frame MLP, `Linear(63→128)→ReLU→Linear(128→64)→ReLU` → 64-d feature. ~16 K params.
+**Recommended start:** single-frame MLP, `Linear(42→128)→ReLU→Linear(128→64)→ReLU` → 64-d feature. ~12 K params.
 
 **If single-frame underperforms:** short-stack 1D-CNN over last 5 frames, or 3-block TCN over last 15 frames (~30–80 K params).
 
@@ -161,7 +161,7 @@ Easily fits Pi 4 (4 GB) at fp32. Pi Zero 2W (Case A edge) only needs the brush +
                   │                              │     │ landmark encoder     ││
                   │                              │     │ IMU encoder          ││
                   ▼                              │     │ fusion + classifier  ││
-            21x3 landmarks ───────────────────────────►│                      ││
+            21x2 landmarks ───────────────────────────►│                      ││
                                                  │     └──────────────────────┘│
   IMU 6-axis (100 Hz, raw) ───────────────────────────► quadrant prediction    │
                                                  │                             │

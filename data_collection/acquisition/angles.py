@@ -9,7 +9,10 @@ its capture thread; we hand the work off to an internal worker so the
 recorder is never blocked by ONNX inference.
 
 Output: `angles.csv` with three derived angles aimed at brushing
-analysis. Optional `keypoints.csv` dumps all 21 × (x, y, z) per frame.
+analysis. `keypoints.csv` dumps all 21 × (x, y) per frame — pixel
+coordinates in the source video frame. The upstream ONNX hand-landmark
+model returns 2D pixel coordinates only (no z); see
+`pi_deploy/model/hand_landmark/hand_landmark.py`.
 """
 
 from __future__ import annotations
@@ -56,8 +59,8 @@ def _load_pipeline(cfg: AnglesConfig):
 def _compute_angles(landmarks: np.ndarray) -> tuple[float, float, float]:
     """Three angles useful for brushing analysis, all in degrees.
 
-    landmarks : (21, 3) — image-pixel coords; z is relative depth from
-                MediaPipe's hand model (negative = toward camera).
+    landmarks : (21, 2) — image-pixel coords from the upstream ONNX
+                hand-landmark model. No z dimension.
 
     Returns
     -------
@@ -153,7 +156,7 @@ class AnglesExtractor:
                 self._kp = csv.writer(self._kp_fh)
                 header = ["t_unix", "frame_index"]
                 for i in range(21):
-                    header += [f"x{i}", f"y{i}", f"z{i}"]
+                    header += [f"x{i}", f"y{i}"]
                 self._kp.writerow(header)
 
         self._stop.clear()
@@ -191,7 +194,7 @@ class AnglesExtractor:
             self._kp = csv.writer(self._kp_fh)
             header = ["t_unix", "frame_index"]
             for i in range(21):
-                header += [f"x{i}", f"y{i}", f"z{i}"]
+                header += [f"x{i}", f"y{i}"]
             self._kp.writerow(header)
         self._write_csv = True
 
@@ -336,7 +339,7 @@ class AnglesExtractor:
         if self._kp is not None:
             row = [f"{t:.6f}", idx]
             for p in lm:
-                row += [f"{p[0]:.3f}", f"{p[1]:.3f}", f"{p[2]:.3f}"]
+                row += [f"{p[0]:.3f}", f"{p[1]:.3f}"]
             self._kp.writerow(row)
         self.frames_processed += 1
 
@@ -347,4 +350,4 @@ class AnglesExtractor:
             self._csv.writerow([f"{t:.6f}", idx, "", "", "", 0])
         # Keep keypoints.csv row-aligned with angles.csv (one row per enqueued frame).
         if self._kp is not None:
-            self._kp.writerow([f"{t:.6f}", idx] + [""] * (21 * 3))
+            self._kp.writerow([f"{t:.6f}", idx] + [""] * (21 * 2))

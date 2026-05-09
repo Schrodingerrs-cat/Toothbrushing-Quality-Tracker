@@ -79,7 +79,7 @@ session_P01_20260418_143012/
 │                     #   roll_deg, pitch_deg, yaw_deg, sensor
 ├── angles.csv        # t_unix, frame_index, wrist_pitch_deg,
 │                     #   wrist_roll_deg, brush_yaw_deg, valid
-├── keypoints.csv     # t_unix, frame_index, x0..z20  (21x3 per frame)
+├── keypoints.csv     # t_unix, frame_index, x0..y20  (21x2 pixel coords)
 ├── segments.csv      # t_unix_start, t_unix_end, label
 │                     #   brushing labels: {upper_left, upper_right,
 │                     #                     lower_left, lower_right}
@@ -99,11 +99,13 @@ tapping a tile. Continuous recording is also retained so post-hoc
 relabeling stays possible.
 
 `keypoints.csv` is the **landmark substrate** for downstream modeling.
-Saving full 21 × (x, y, z) per frame is on by default — derived
-features like the three angles in `angles.csv` are computed from only
-5 of the 21 landmarks and lose information that can never be recovered
-once it's not on disk. Pass `--no-keypoints` to opt out (only do this
-if disk pressure is a real constraint; the file is ~70 MB/hour).
+Saving full 21 × (x, y) pixel coordinates per frame is on by default —
+derived features like the three angles in `angles.csv` are computed
+from only 5 of the 21 landmarks and lose information that can never
+be recovered once it's not on disk. Pass `--no-keypoints` to opt out
+(only do this if disk pressure is a real constraint; the file is
+~50 MB/hour). The upstream ONNX hand-landmark model returns 2D pixel
+coordinates only — there is no z dimension.
 
 ## Hardware
 

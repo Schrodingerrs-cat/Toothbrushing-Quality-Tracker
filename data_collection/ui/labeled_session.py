@@ -486,14 +486,18 @@ class LabeledSessionPage(QWidget):
         self.big_prompt.stop_pulse()
         self.stack.setCurrentWidget(self.idle_page)
 
-        # Auto-progress to the negative-activity phase as soon as all
-        # four brushing quadrants are completed. Operator can still hit
-        # Finish to skip the activity phase entirely.
-        if (completed and self._phase == "quadrants"
-                and all(t.is_done() for t in self._tiles.values())):
+        # Auto-progress to the negative-activity phase as soon as the
+        # participant has touched all four quadrants at least once,
+        # whether or not each one hit the full 30-second target. This
+        # is intentionally lenient — partial coverage of all four still
+        # counts as "tried each quadrant," and that's the protocol bar
+        # we care about. Operator can still hit Finish to skip the
+        # activity phase entirely.
+        if (self._phase == "quadrants"
+                and all(t.seconds() > 0 for t in self._tiles.values())):
             self._enter_activity_phase()
-        elif (completed and self._phase == "activities"
-                and all(t.is_done() for t in self._activity_tiles.values())):
+        elif (self._phase == "activities"
+                and all(t.seconds() > 0 for t in self._activity_tiles.values())):
             self.session_label.setText(
                 f"session: {self.session.root.name if self.session else ''}  "
                 f"•  brushing + activities done — click Finish to save"
