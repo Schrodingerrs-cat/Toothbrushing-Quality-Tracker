@@ -64,6 +64,14 @@ class ImuConfig:
     accel_range_g: float = 8.0        # 2 / 4 / 8 / 16 g
     gyro_range_dps: int = 1000        # 250 / 500 / 1000 / 2000 dps
 
+    # After BLE connect returns, bluez is still finishing background work
+    # (MTU exchange, encryption, CCC writes). Issuing sensor_fusion config
+    # commands immediately triggers an internal retry in warble that opens
+    # a second L2CAP socket → kernel rejects with EBUSY. A short settle
+    # wait is the standard MetaWear example pattern; 1.5 s is the value
+    # Mbient's own samples use.
+    post_connect_delay_s: float = 1.5
+
 
 @dataclass
 class AnglesConfig:

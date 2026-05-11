@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import csv
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -325,37 +326,63 @@ class ImuRecorder:
         self._device = dev
         self.connected = True
 
+        # Let bluez finish MTU exchange / encryption / CCC writes before we
+        # issue fusion config. See ImuConfig.post_connect_delay_s for why.
+        time.sleep(max(0.0, self.cfg.post_connect_delay_s))
+
         # ----- configure fusion -----
         # In fusion mode the engine drives accel/gyro/mag samplers itself,
         # so we don't call mbl_mw_acc_set_odr etc. — see module docstring.
-        mode = _resolve_fusion_mode(sdk, self.cfg.fusion_mode)
-        acc_range = _resolve_acc_range(sdk, self.cfg.accel_range_g)
-        gyro_range = _resolve_gyro_range(sdk, self.cfg.gyro_range_dps)
-        libmw.mbl_mw_sensor_fusion_set_mode(dev.board, mode)
-        libmw.mbl_mw_sensor_fusion_set_acc_range(dev.board, acc_range)
-        libmw.mbl_mw_sensor_fusion_set_gyro_range(dev.board, gyro_range)
-        libmw.mbl_mw_sensor_fusion_write_config(dev.board)
+        # Wrap in try/except so a partial failure (e.g., the puck firmware
+        # is on a version that doesn't know one of these calls) tears
+        # the BLE link down cleanly instead of leaving warble holding a
+        # socket that bluez can't reclaim.
+        try:
+            mode = _resolve_fusion_mode(sdk, self.cfg.fusion_mode)
+            acc_range = _resolve_acc_range(sdk, self.cfg.accel_range_g)
+            gyro_range = _resolve_gyro_range(sdk, self.cfg.gyro_range_dps)
+            libmw.mbl_mw_sensor_fusion_set_mode(dev.board, mode)
+            libmw.mbl_mw_sensor_fusion_set_acc_range(dev.board, acc_range)
+            libmw.mbl_mw_sensor_fusion_set_gyro_range(dev.board, gyro_range)
+            libmw.mbl_mw_sensor_fusion_write_config(dev.board)
 
-        # ----- subscribe to fusion outputs -----
-        # Order matters only for readability; each subscription is independent.
-        stream_signals = (
-            ("quat",    SensorFusionData.QUATERNION),
-            ("euler",   SensorFusionData.EULER_ANGLE),
-            ("linacc",  SensorFusionData.LINEAR_ACC),
-            ("gravity", SensorFusionData.GRAVITY_VECTOR),
-            ("accel",   SensorFusionData.CORRECTED_ACC),
-            ("gyro",    SensorFusionData.CORRECTED_GYRO),
-            ("mag",     SensorFusionData.CORRECTED_MAG),
-        )
-        for stream, signal_type in stream_signals:
-            sig = libmw.mbl_mw_sensor_fusion_get_data_signal(dev.board, signal_type)
-            cb = FnVoid_VoidP_DataP(self._make_cb(stream, parse_value))
-            self._cb_refs.append(cb)
-            self._subscribed_signals.append(sig)
-            libmw.mbl_mw_datasignal_subscribe(sig, None, cb)
-            libmw.mbl_mw_sensor_fusion_enable_data(dev.board, signal_type)
+            # ----- subscribe to fusion outputs -----
+            stream_signals = (
+                ("quat",    SensorFusionData.QUATERNION),
+                ("euler",   SensorFusionData.EULER_ANGLE),
+                ("linacc",  SensorFusionData.LINEAR_ACC),
+                ("gravity", SensorFusionData.GRAVITY_VECTOR),
+                ("accel",   SensorFusionData.CORRECTED_ACC),
+                ("gyro",    SensorFusionData.CORRECTED_GYRO),
+                ("mag",     SensorFusionData.CORRECTED_MAG),
+            )
+            for stream, signal_type in stream_signals:
+                sig = libmw.mbl_mw_sensor_fusion_get_data_signal(
+                    dev.board, signal_type,
+                )
+                cb = FnVoid_VoidP_DataP(self._make_cb(stream, parse_value))
+                self._cb_refs.append(cb)
+                self._subscribed_signals.append(sig)
+                libmw.mbl_mw_datasignal_subscribe(sig, None, cb)
+                libmw.mbl_mw_sensor_fusion_enable_data(dev.board, signal_type)
 
-        libmw.mbl_mw_sensor_fusion_start(dev.board)
+            libmw.mbl_mw_sensor_fusion_start(dev.board)
+        except Exception:
+            # Best-effort teardown so the next attempt starts from a clean slate.
+            try:
+                libmw.mbl_mw_sensor_fusion_stop(dev.board)
+            except Exception:
+                pass
+            try:
+                dev.disconnect()
+            except Exception:
+                pass
+            self._device = None
+            self.connected = False
+            self._cb_refs = []
+            self._subscribed_signals = []
+            self._close_csvs()
+            raise
 
     # ---------------------------------------------------------------- internals
 
