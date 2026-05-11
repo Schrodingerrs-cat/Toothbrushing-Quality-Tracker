@@ -366,27 +366,26 @@ class IMUPlot(QWidget):
 
 # ---------------------------------------------------------------- Pose3DWidget
 
-# Isometric view rotation, applied to world coords before orthographic
-# projection. Tilts the world so all three body axes are visible from a
-# single 2D viewpoint instead of collapsing onto one another.
-#   yaw   -45° around world Y  (turn the puck so X points down-right)
-#   pitch +30° around world X  (tip the top toward the camera)
-_VIEW_YAW = math.radians(-45.0)
-_VIEW_PITCH = math.radians(30.0)
+# Z-up isometric view. Camera positioned at world (1, 1, 1) looking at the
+# origin, with world Z (yaw axis) as the up reference. After projection:
+#   world X (roll axis, red)   → bottom-left of screen
+#   world Y (pitch axis, green) → bottom-right of screen
+#   world Z (yaw axis, blue)   → straight up
+# This matches the IMU's natural body frame on a wrist puck: Z perpendicular
+# to the puck's flat face, so a flat-laying puck renders upright on screen.
+#
+# Each row is a camera-axis direction expressed in world coords:
+#   row 0 → screen-right
+#   row 1 → screen-up
+#   row 2 → screen-depth (toward viewer)
+_SQRT2 = math.sqrt(2.0)
+_SQRT3 = math.sqrt(3.0)
+_SQRT6 = math.sqrt(6.0)
 
 _VIEW_MATRIX = (
-    # row 0
-    (math.cos(_VIEW_YAW),
-     math.sin(_VIEW_PITCH) * math.sin(_VIEW_YAW),
-     math.cos(_VIEW_PITCH) * math.sin(_VIEW_YAW)),
-    # row 1
-    (0.0,
-     math.cos(_VIEW_PITCH),
-     -math.sin(_VIEW_PITCH)),
-    # row 2 (unused for orthographic xy projection but kept for clarity)
-    (-math.sin(_VIEW_YAW),
-     math.sin(_VIEW_PITCH) * math.cos(_VIEW_YAW),
-     math.cos(_VIEW_PITCH) * math.cos(_VIEW_YAW)),
+    (-1.0 / _SQRT2,  1.0 / _SQRT2,  0.0),
+    (-1.0 / _SQRT6, -1.0 / _SQRT6,  2.0 / _SQRT6),
+    ( 1.0 / _SQRT3,  1.0 / _SQRT3,  1.0 / _SQRT3),
 )
 
 
