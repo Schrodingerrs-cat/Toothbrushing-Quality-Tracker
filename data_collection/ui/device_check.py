@@ -18,7 +18,7 @@ Continue gates on camera + mic. IMU is recommended-but-optional.
 from __future__ import annotations
 
 import numpy as np
-from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
     QVBoxLayout, QWidget,
@@ -51,43 +51,106 @@ IMU_MIN_SAMPLES = 30
 IMU_RETRY_DELAY_S = 2.0
 
 
-class _ImuConnectWorker(QThread):
-    """Keep calling imu.start() until it succeeds or we're asked to stop.
+class _ImuConnectWorker(QObject):
+    """Main-thread IMU connect retry loop, driven by QTimer.singleShot.
 
-    Lives on its own QThread so the UI stays responsive while warble's
-    blocking connect call (~10s on timeout) runs. All UI updates happen
-    via Qt signals back on the main thread.
+    History: this was originally a QThread so the UI could stay live
+    during warble's ~5 s blocking connect call. That turned out to
+    crash with "buffer overflow detected" — warble's libblepp uses
+    thread-local C++ state, and being called from a QThread (rather
+    than the main pthread) corrupts that state when Qt has already
+    initialized its own per-thread machinery. Bare metawear calls
+    work fine on the main thread; same calls on a QThread blow up.
+    See imu.py module docstring + the bare smoke test at
+    /tmp/imu_min.py for the comparison.
+
+    The trade-off of running on the main thread: the UI freezes for
+    ~5 s during each imu.start() call. That's acceptable on the
+    device-check screen where the user is already waiting for the
+    puck to come up. Between attempts the event loop runs normally,
+    so cancel via the Connect button is responsive.
+
+    Public API mirrors the old QThread shape (start / cancel /
+    isRunning / wait + the same signals) so the existing call sites
+    in DeviceCheckPage don't need to change.
     """
 
     connected = pyqtSignal()
     attempt_failed = pyqtSignal(int, str)   # attempt number, error message
     aborted = pyqtSignal()
+    finished = pyqtSignal()                 # mirrors QThread.finished
 
     def __init__(self, imu: ImuRecorder, parent=None) -> None:
         super().__init__(parent)
         self.imu = imu
         self._cancel = False
+        self._attempt = 0
+        self._running = False
+        self._retry_timer: QTimer | None = None
+
+    # ---- API compatible with the old QThread interface ----
+
+    def start(self) -> None:
+        self._running = True
+        # Defer the first attempt by one event-loop tick so the caller's
+        # post-start UI updates ("Connecting…") get painted before we
+        # block the main thread inside imu.start().
+        QTimer.singleShot(0, self._try_once)
 
     def cancel(self) -> None:
         self._cancel = True
-
-    def run(self) -> None:
-        attempt = 0
-        while not self._cancel:
-            attempt += 1
-            try:
-                self.imu.start()
-            except Exception as e:
-                self.attempt_failed.emit(attempt, str(e))
-                # Sleep in short slices so cancel responds quickly.
-                slept = 0.0
-                while slept < IMU_RETRY_DELAY_S and not self._cancel:
-                    self.msleep(100)
-                    slept += 0.1
-                continue
-            self.connected.emit()
+        if self._retry_timer is not None:
+            self._retry_timer.stop()
+            self._retry_timer = None
+        if not self._running:
             return
+        # If cancelled between attempts, fire aborted+finished on the next
+        # tick to match the old QThread sequencing.
+        QTimer.singleShot(0, self._emit_aborted_if_idle)
+
+    def isRunning(self) -> bool:
+        return self._running
+
+    def wait(self, _ms: int) -> bool:
+        # No-op compatibility shim. Connect runs on the main thread, so by
+        # the time shutdown() calls us either the call has returned or we
+        # are inside it (in which case waiting from the same thread would
+        # deadlock anyway).
+        return True
+
+    def deleteLater(self) -> None:
+        # Match QObject's API; nothing extra to release.
+        super().deleteLater()
+
+    # ---- internals ----
+
+    def _try_once(self) -> None:
+        if self._cancel:
+            self._emit_aborted_if_idle()
+            return
+        self._attempt += 1
+        try:
+            self.imu.start()
+        except Exception as e:
+            if self._cancel:
+                self._emit_aborted_if_idle()
+                return
+            self.attempt_failed.emit(self._attempt, str(e))
+            self._retry_timer = QTimer(self)
+            self._retry_timer.setSingleShot(True)
+            self._retry_timer.timeout.connect(self._try_once)
+            self._retry_timer.start(int(IMU_RETRY_DELAY_S * 1000))
+            return
+        self._running = False
+        self.connected.emit()
+        self.finished.emit()
+
+    def _emit_aborted_if_idle(self) -> None:
+        if not self._running:
+            return
+        self._running = False
         self.aborted.emit()
+        self.finished.emit()
 
 
 class DeviceCheckPage(QWidget):
