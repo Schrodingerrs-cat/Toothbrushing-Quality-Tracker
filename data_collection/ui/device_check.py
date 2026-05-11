@@ -33,7 +33,8 @@ from ..utils.clock import now
 from ..utils.device_cache import save_audio_name, save_video_name
 from .theme import PRIMARY_BUTTON_QSS, SECONDARY_BUTTON_QSS
 from .widgets import (
-    PALETTE, AudioMeter, IMUPlot, StatusLight, VideoPreview, make_card,
+    PALETTE, AudioMeter, IMUPlot, Pose3DWidget, StatusLight, VideoPreview,
+    make_card,
 )
 
 
@@ -225,6 +226,13 @@ class DeviceCheckPage(QWidget):
         imu_top.addWidget(self.btn_connect_imu)
         imu_layout.addLayout(imu_top)
 
+        # 3D pose viewer is the primary IMU readout (matches what the
+        # session writes to imu_quat.csv). Accel/gyro plots stay below
+        # as a quick "is it streaming?" sanity check and to power the
+        # auto-pass energy threshold.
+        self.pose3d = Pose3DWidget()
+        imu_layout.addWidget(self.pose3d, stretch=2)
+
         self.accel_plot = IMUPlot(
             title="Accel (g)  •  x red, y green, z blue",
             y_range=2.0, units="g",
@@ -235,13 +243,6 @@ class DeviceCheckPage(QWidget):
         )
         imu_layout.addWidget(self.accel_plot, stretch=1)
         imu_layout.addWidget(self.gyro_plot, stretch=1)
-
-        self.orient_label = QLabel("orientation: roll —  pitch —  yaw —")
-        self.orient_label.setStyleSheet(
-            f"color: {PALETTE['text_dim']}; font-size: 12px; "
-            "font-family: monospace; padding: 4px 0;"
-        )
-        imu_layout.addWidget(self.orient_label)
 
         self.imu_hint = QLabel("Wiggle the toothbrush — the lines should jump.")
         self.imu_hint.setStyleSheet(
@@ -660,10 +661,10 @@ class DeviceCheckPage(QWidget):
             ax, ay, az, gx, gy, gz = self.imu.latest()
             self.accel_plot.push(ax, ay, az)
             self.gyro_plot.push(gx, gy, gz)
-            roll, pitch, yaw = self.imu.orientation()
-            self.orient_label.setText(
-                f"orientation:  roll {roll:+6.1f}°    "
-                f"pitch {pitch:+6.1f}°    yaw {yaw:+6.1f}°"
+            qw, qx, qy, qz = self.imu.quaternion()
+            self.pose3d.set_quaternion(
+                qw, qx, qy, qz,
+                calibration=self.imu.calibration_accuracy(),
             )
             energy_ok = (self.accel_plot.energy() >= IMU_ENERGY_THRESHOLD
                          or self.gyro_plot.energy() >= IMU_ENERGY_THRESHOLD)

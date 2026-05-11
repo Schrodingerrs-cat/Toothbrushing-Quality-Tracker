@@ -47,8 +47,8 @@ from ..utils.clock import monotonic_now
 from .consent_dialog import ConsentResult
 from .theme import DANGER_BUTTON_QSS, PRIMARY_BUTTON_QSS
 from .widgets import (
-    PALETTE, AudioMeter, BigPrompt, IMUPlot, QuadrantTile, VideoPreview,
-    make_card,
+    PALETTE, AudioMeter, BigPrompt, IMUPlot, Pose3DWidget, QuadrantTile,
+    VideoPreview, make_card,
 )
 
 
@@ -307,6 +307,12 @@ class LabeledSessionPage(QWidget):
         side.addWidget(mic_card)
 
         imu_card, imu_layout = make_card("IMU")
+        # 3D pose viewer is the primary IMU readout — it's what the
+        # downstream training data actually contains (quaternion from
+        # firmware sensor fusion). Accel/gyro plots live below as a
+        # secondary "is it streaming?" sanity check.
+        self.brush_pose3d = Pose3DWidget()
+        imu_layout.addWidget(self.brush_pose3d, stretch=2)
         self.brush_accel_plot = IMUPlot(
             title="Accel (g)", y_range=2.0, units="g",
         )
@@ -315,14 +321,6 @@ class LabeledSessionPage(QWidget):
         )
         imu_layout.addWidget(self.brush_accel_plot, stretch=1)
         imu_layout.addWidget(self.brush_gyro_plot, stretch=1)
-        self.brush_orient_label = QLabel(
-            "orientation: roll —  pitch —  yaw —"
-        )
-        self.brush_orient_label.setStyleSheet(
-            f"color: {PALETTE['text_dim']}; font-size: 12px; "
-            "font-family: monospace; padding: 4px 0;"
-        )
-        imu_layout.addWidget(self.brush_orient_label)
         side.addWidget(imu_card, stretch=1)
 
         side_widget = QWidget()
@@ -634,10 +632,10 @@ class LabeledSessionPage(QWidget):
                 ax, ay, az, gx, gy, gz = self.imu.latest()
                 self.brush_accel_plot.push(ax, ay, az)
                 self.brush_gyro_plot.push(gx, gy, gz)
-                roll, pitch, yaw = self.imu.orientation()
-                self.brush_orient_label.setText(
-                    f"orientation:  roll {roll:+6.1f}°    "
-                    f"pitch {pitch:+6.1f}°    yaw {yaw:+6.1f}°"
+                qw, qx, qy, qz = self.imu.quaternion()
+                self.brush_pose3d.set_quaternion(
+                    qw, qx, qy, qz,
+                    calibration=self.imu.calibration_accuracy(),
                 )
 
         # Brushing-window timer

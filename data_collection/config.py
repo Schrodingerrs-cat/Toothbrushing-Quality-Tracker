@@ -43,14 +43,26 @@ class AudioConfig:
 
 @dataclass
 class ImuConfig:
-    # MbientLab MetaMotion S settings.
+    # MbientLab MetaMotion S settings, in firmware sensor-fusion mode.
     # Leave mac_address None to scan; set it once known to skip scanning.
+    #
+    # Fusion mode picks which physical sensors the on-chip BSX engine
+    # fuses into the quaternion output:
+    #
+    #   NDOF     accel + gyro + mag.   Drift-free yaw via magnetometer.
+    #            Mag needs ~10-30 s of motion to self-calibrate; before
+    #            then yaw is fine but absolute heading drifts.
+    #   IMU_PLUS accel + gyro only.    No mag means yaw still drifts,
+    #            but much slower than raw gz-integration.
+    #   COMPASS  accel + mag.          Magnetic heading without gyro.
+    #   M4G      accel + mag (fast).   Lower-power compass variant.
+    #
+    # NDOF is the default for wrist-pose collection.
     mac_address: str | None = None
     scan_seconds: float = 8.0
-    accel_hz: float = 100.0
-    accel_range_g: float = 8.0
-    gyro_hz: float = 100.0
-    gyro_range_dps: float = 1000.0
+    fusion_mode: str = "NDOF"
+    accel_range_g: float = 8.0        # 2 / 4 / 8 / 16 g
+    gyro_range_dps: int = 1000        # 250 / 500 / 1000 / 2000 dps
 
 
 @dataclass

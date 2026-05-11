@@ -8,6 +8,10 @@ Pieces:
                    still visible after it ends.
   IMUPlot        — tri-axis scrolling line plot. Tracks recent motion
                    energy so callers can auto-pass on a wiggle.
+  Pose3DWidget   — live wrist orientation from a quaternion: wireframe
+                   brick + three coloured axes, isometric view. Also
+                   shows derived Euler readout + magnetometer
+                   calibration accuracy.
   StatusLight    — coloured dot + label.
   BigPrompt      — large, eye-catching label with a soft colour pulse.
                    Pulse is on text colour only, so layout doesn't jiggle.
@@ -358,6 +362,215 @@ class IMUPlot(QWidget):
             latest += f" {self._units}"
         tw = p.fontMetrics().horizontalAdvance(latest)
         p.drawText(w - tw - 10, 16, latest)
+
+
+# ---------------------------------------------------------------- Pose3DWidget
+
+# Isometric view rotation, applied to world coords before orthographic
+# projection. Tilts the world so all three body axes are visible from a
+# single 2D viewpoint instead of collapsing onto one another.
+#   yaw   -45° around world Y  (turn the puck so X points down-right)
+#   pitch +30° around world X  (tip the top toward the camera)
+_VIEW_YAW = math.radians(-45.0)
+_VIEW_PITCH = math.radians(30.0)
+
+_VIEW_MATRIX = (
+    # row 0
+    (math.cos(_VIEW_YAW),
+     math.sin(_VIEW_PITCH) * math.sin(_VIEW_YAW),
+     math.cos(_VIEW_PITCH) * math.sin(_VIEW_YAW)),
+    # row 1
+    (0.0,
+     math.cos(_VIEW_PITCH),
+     -math.sin(_VIEW_PITCH)),
+    # row 2 (unused for orthographic xy projection but kept for clarity)
+    (-math.sin(_VIEW_YAW),
+     math.sin(_VIEW_PITCH) * math.cos(_VIEW_YAW),
+     math.cos(_VIEW_PITCH) * math.cos(_VIEW_YAW)),
+)
+
+
+def _quat_to_matrix(qw: float, qx: float, qy: float, qz: float) -> tuple:
+    """Quaternion -> 3x3 rotation matrix (row-major tuple-of-tuples)."""
+    n = qw * qw + qx * qx + qy * qy + qz * qz
+    if n < 1e-9:
+        # Degenerate (puck just powered up). Identity.
+        return ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    s = 2.0 / n
+    xx = qx * qx * s; yy = qy * qy * s; zz = qz * qz * s
+    xy = qx * qy * s; xz = qx * qz * s; yz = qy * qz * s
+    wx = qw * qx * s; wy = qw * qy * s; wz = qw * qz * s
+    return (
+        (1.0 - (yy + zz), xy - wz,         xz + wy),
+        (xy + wz,         1.0 - (xx + zz), yz - wx),
+        (xz - wy,         yz + wx,         1.0 - (xx + yy)),
+    )
+
+
+def _mat_mul(a: tuple, b: tuple) -> tuple:
+    """3x3 matrix multiply."""
+    return tuple(
+        tuple(sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3))
+        for i in range(3)
+    )
+
+
+def _mat_vec(m: tuple, v: tuple) -> tuple:
+    """3x3 matrix * 3-vector."""
+    return (
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    )
+
+
+class Pose3DWidget(QWidget):
+    """Live 3D orientation viewer driven by a quaternion.
+
+    Renders three body-frame axes (X red, Y green, Z blue) and a small
+    wireframe cuboid (the "wrist brick") rotated by the latest quaternion.
+    View is fixed isometric so the participant can read absolute pose
+    changes — when they rotate the puck, the on-screen brick rotates the
+    same way.
+
+    The widget is data-driven only: call `set_quaternion(qw, qx, qy, qz)`
+    each UI tick. Repaint cost is dominated by ~30 line draws; safe at 20 Hz.
+    """
+
+    # Wireframe brick proportions roughly matching the MetaMotion puck on
+    # a watch strap. Aspect emphasizes the long axis so rotations are easy
+    # to read; absolute scale is set by the widget paint code.
+    _BRICK_HALF = (0.55, 0.20, 0.10)
+
+    # Cuboid corners as ±half-extents. Index order is for the edge list below.
+    _BRICK_CORNERS = (
+        (-1, -1, -1), (+1, -1, -1), (+1, +1, -1), (-1, +1, -1),
+        (-1, -1, +1), (+1, -1, +1), (+1, +1, +1), (-1, +1, +1),
+    )
+    _BRICK_EDGES = (
+        (0, 1), (1, 2), (2, 3), (3, 0),  # bottom face
+        (4, 5), (5, 6), (6, 7), (7, 4),  # top face
+        (0, 4), (1, 5), (2, 6), (3, 7),  # vertical edges
+    )
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMinimumHeight(150)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        # Identity quaternion — puck pointing along world X.
+        self._qw, self._qx, self._qy, self._qz = 1.0, 0.0, 0.0, 0.0
+        self._calibration: int = 0
+        self._roll = 0.0
+        self._pitch = 0.0
+        self._yaw = 0.0
+        self._has_data = False
+
+    def set_quaternion(
+        self,
+        qw: float, qx: float, qy: float, qz: float,
+        calibration: int = 0,
+    ) -> None:
+        self._qw, self._qx, self._qy, self._qz = qw, qx, qy, qz
+        self._calibration = max(0, min(3, int(calibration)))
+        # Derive Euler for the readout (matches firmware EulerAngle output).
+        # Standard aerospace yaw-pitch-roll from quaternion.
+        sinr_cosp = 2.0 * (qw * qx + qy * qz)
+        cosr_cosp = 1.0 - 2.0 * (qx * qx + qy * qy)
+        self._roll = math.degrees(math.atan2(sinr_cosp, cosr_cosp))
+        sinp = 2.0 * (qw * qy - qz * qx)
+        sinp = max(-1.0, min(1.0, sinp))
+        self._pitch = math.degrees(math.asin(sinp))
+        siny_cosp = 2.0 * (qw * qz + qx * qy)
+        cosy_cosp = 1.0 - 2.0 * (qy * qy + qz * qz)
+        self._yaw = math.degrees(math.atan2(siny_cosp, cosy_cosp))
+        self._has_data = True
+        self.update()
+
+    def clear(self) -> None:
+        self._qw, self._qx, self._qy, self._qz = 1.0, 0.0, 0.0, 0.0
+        self._roll = self._pitch = self._yaw = 0.0
+        self._has_data = False
+        self.update()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(280, 200)
+
+    def paintEvent(self, _ev) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        w, h = self.width(), self.height()
+
+        # Background card
+        p.fillRect(0, 0, w, h, QColor("#fbfbfc"))
+        p.setPen(QPen(QColor(PALETTE["border_soft"])))
+        p.drawRect(0, 0, w - 1, h - 1)
+
+        if not self._has_data:
+            p.setPen(QPen(QColor(PALETTE["text_mute"])))
+            p.drawText(self.rect(), Qt.AlignCenter, "(waiting for IMU)")
+            return
+
+        # Combine body rotation with the fixed view rotation.
+        body = _quat_to_matrix(self._qw, self._qx, self._qy, self._qz)
+        view = _VIEW_MATRIX
+        full = _mat_mul(view, body)
+
+        cx, cy = w / 2.0, h / 2.0 + 6
+        scale = min(w, h) * 0.32
+
+        def project(v):
+            r = _mat_vec(full, v)
+            # Orthographic xy projection. Screen y is inverted (Qt origin top-left).
+            return (cx + r[0] * scale, cy - r[1] * scale)
+
+        # ----- wireframe brick -----
+        hx, hy, hz = self._BRICK_HALF
+        corners_2d = [
+            project((cx_ * hx, cy_ * hy, cz_ * hz))
+            for cx_, cy_, cz_ in self._BRICK_CORNERS
+        ]
+        p.setPen(QPen(QColor(PALETTE["text_dim"]), 1.5))
+        for a, b in self._BRICK_EDGES:
+            ax_, ay_ = corners_2d[a]
+            bx_, by_ = corners_2d[b]
+            p.drawLine(int(ax_), int(ay_), int(bx_), int(by_))
+
+        # ----- body axes -----
+        # Slightly longer than the brick so they read as direction arrows
+        # protruding from the puck. X = roll axis, Y = pitch axis, Z = yaw axis.
+        axes = (
+            ((1.0, 0.0, 0.0), PALETTE["x_axis"], "X"),
+            ((0.0, 1.0, 0.0), PALETTE["y_axis"], "Y"),
+            ((0.0, 0.0, 1.0), PALETTE["z_axis"], "Z"),
+        )
+        origin = project((0.0, 0.0, 0.0))
+        for axis, color, label in axes:
+            tip = project((axis[0] * 0.85, axis[1] * 0.85, axis[2] * 0.85))
+            p.setPen(QPen(QColor(color), 2.5))
+            p.drawLine(int(origin[0]), int(origin[1]),
+                       int(tip[0]), int(tip[1]))
+            # Filled circle at the tip so the axis direction is unambiguous
+            # even when the line is foreshortened.
+            p.setBrush(QColor(color))
+            p.drawEllipse(int(tip[0] - 3), int(tip[1] - 3), 6, 6)
+            p.setPen(QColor(color))
+            p.setFont(_bold_font(p, 9))
+            p.drawText(int(tip[0] + 5), int(tip[1] + 4), label)
+
+        # ----- readout: Euler + mag calibration -----
+        p.setPen(QColor(PALETTE["text_dim"]))
+        p.setFont(_regular_font(p, 9))
+        rpy = (f"roll {self._roll:+6.1f}°   "
+               f"pitch {self._pitch:+6.1f}°   "
+               f"yaw {self._yaw:+6.1f}°")
+        p.drawText(10, h - 22, rpy)
+
+        cal_text = f"mag cal: {self._calibration}/3"
+        cal_color = (PALETTE["error"] if self._calibration == 0
+                     else PALETTE["warning"] if self._calibration < 2
+                     else PALETTE["success"])
+        p.setPen(QColor(cal_color))
+        p.drawText(10, h - 8, cal_text)
 
 
 # ---------------------------------------------------------------- StatusLight
