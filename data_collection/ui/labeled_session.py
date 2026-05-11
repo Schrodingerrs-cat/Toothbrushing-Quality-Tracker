@@ -377,7 +377,6 @@ class LabeledSessionPage(QWidget):
         out = self.session.root
         self.video.out_dir = out
         self.audio.out_dir = out
-        self.imu.out_dir = out
         self.angles.set_out_dir(out)
 
         started: list[str] = []
@@ -412,6 +411,19 @@ class LabeledSessionPage(QWidget):
                 QMessageBox.warning(
                     self, "IMU",
                     f"IMU not started: {e}\n\nContinuing without it."
+                )
+        # Open imu_*.csv files inside the session folder. Runs regardless
+        # of whether start() was just called or device-check already had
+        # the BLE link up; begin_recording closes any pre-existing CSVs
+        # and reopens fresh ones in `out`.
+        if self.imu.available() and self.imu.connected:
+            try:
+                self.imu.begin_recording(out)
+            except Exception as e:
+                QMessageBox.warning(
+                    self, "IMU",
+                    f"IMU recording not started: {e}\n\n"
+                    "BLE link is up but CSVs are not being written."
                 )
 
         self._recording = True

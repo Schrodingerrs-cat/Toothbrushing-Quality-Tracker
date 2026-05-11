@@ -316,8 +316,13 @@ class ImuRecorder:
         if mac is None:
             raise RuntimeError("no MetaMotion device found")
 
-        self.out_dir.mkdir(parents=True, exist_ok=True)
-        self._open_csvs()
+        # Note: CSV files are intentionally NOT opened here. start() brings
+        # the BLE link up and gets fusion streaming in-memory so the UI can
+        # show live pose during device-check; the per-callback writers
+        # (_make_cb) gracefully no-op when no CSVs are registered. Disk
+        # recording is a separate decision — call `begin_recording(out_dir)`
+        # when the session actually starts, so device-check streaming
+        # doesn't litter the launch directory with stale `imu_*.csv` files.
 
         MetaWear = sdk["MetaWear"]
         libmw = sdk["libmetawear"]
@@ -339,7 +344,6 @@ class ImuRecorder:
         try:
             dev.connect()
         except Exception:
-            self._close_csvs()
             try:
                 dev.disconnect()
             except Exception:
@@ -405,6 +409,25 @@ class ImuRecorder:
             self._subscribed_signals = []
             self._close_csvs()
             raise
+
+    # ---------------------------------------------------------------- recording
+
+    def begin_recording(self, out_dir: Path) -> None:
+        """Start writing the 7 streams to imu_*.csv inside `out_dir`.
+
+        Safe to call whether or not BLE is up yet — the per-stream BLE
+        callbacks no-op when no writer is registered, so the worst case
+        of calling this before start() is a recording that captures
+        only post-connect data. If recording is already active in a
+        different directory, those files are closed first and fresh
+        ones are opened in the new location (used when the session
+        page begins after device-check has already brought IMU up).
+        """
+        self.out_dir = out_dir
+        if self._csv_fhs:
+            self._close_csvs()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        self._open_csvs()
 
     # ---------------------------------------------------------------- internals
 
