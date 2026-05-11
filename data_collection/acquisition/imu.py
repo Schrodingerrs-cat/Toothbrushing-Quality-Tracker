@@ -108,36 +108,58 @@ def _try_import():
         return None
 
 
+def _find_enum_attr(enum_cls, suffixes: tuple[str, ...], label: str):
+    """Find an enum attribute whose name ends with one of the given suffixes.
+
+    Different versions of the `metawear` Python bindings expose the
+    SensorFusion enums under different naming conventions — `AR_8G`,
+    `_8G`, `ACC_RANGE_8G`, etc. Rather than hard-code one, we look up
+    by suffix so any of them works.
+
+    If nothing matches, raise with the full attribute list so the next
+    SDK version's new spelling is obvious in the traceback.
+    """
+    attrs = [a for a in dir(enum_cls) if not a.startswith("__")]
+    for suffix in suffixes:
+        for a in attrs:
+            if a.endswith(suffix):
+                return getattr(enum_cls, a)
+    raise AttributeError(
+        f"No attribute on {enum_cls.__name__} matches any of {suffixes!r} "
+        f"(looking for {label}). Available: {attrs!r}"
+    )
+
+
 def _resolve_fusion_mode(sdk, name: str):
-    """Map a config string to the SensorFusionMode enum."""
+    """Map a config string ("NDOF", "IMU_PLUS", ...) to the enum value."""
     SF = sdk["SensorFusionMode"]
-    table = {
-        "NDOF":     getattr(SF, "NDOF", 1),
-        "IMU_PLUS": getattr(SF, "IMU_PLUS", 2),
-        "COMPASS":  getattr(SF, "COMPASS", 3),
-        "M4G":      getattr(SF, "M4G", 4),
+    name = name.upper()
+    # IMU_PLUS lives under several spellings in different SDK versions.
+    aliases = {
+        "NDOF":     ("NDOF",),
+        "IMU_PLUS": ("IMU_PLUS", "IMUPLUS", "IMU"),
+        "COMPASS":  ("COMPASS",),
+        "M4G":      ("M4G",),
     }
-    return table.get(name.upper(), table["NDOF"])
+    suffixes = aliases.get(name, (name,))
+    return _find_enum_attr(SF, suffixes, label=f"fusion mode {name}")
 
 
 def _resolve_acc_range(sdk, r_g: float):
+    """Closest available accel-range bucket. Fusion supports 2/4/8/16 g."""
     AR = sdk["SensorFusionAccRange"]
-    # Closest available bucket. Fusion supports 2/4/8/16 g.
-    for bound, attr in ((2, "AR_2G"), (4, "AR_4G"), (8, "AR_8G"), (16, "AR_16G")):
-        if r_g <= bound:
-            return getattr(AR, attr)
-    return getattr(AR, "AR_16G")
+    bound = next((b for b in (2, 4, 8, 16) if r_g <= b), 16)
+    # Match `_8G`, `AR_8G`, `ACC_RANGE_8G`, etc. — anything ending in "8G".
+    return _find_enum_attr(AR, (f"_{bound}G", f"{bound}G"),
+                           label=f"acc range {bound}g")
 
 
 def _resolve_gyro_range(sdk, r_dps: float):
+    """Closest available gyro-range bucket. Fusion supports 250/500/1000/2000 dps."""
     GR = sdk["SensorFusionGyroRange"]
-    for bound, attr in (
-        (250, "GR_250DPS"), (500, "GR_500DPS"),
-        (1000, "GR_1000DPS"), (2000, "GR_2000DPS"),
-    ):
-        if r_dps <= bound:
-            return getattr(GR, attr)
-    return getattr(GR, "GR_2000DPS")
+    bound = next((b for b in (250, 500, 1000, 2000) if r_dps <= b), 2000)
+    return _find_enum_attr(GR, (f"_{bound}DPS", f"{bound}DPS"),
+                           label=f"gyro range {bound} dps")
 
 
 class ImuRecorder:
