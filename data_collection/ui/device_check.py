@@ -634,7 +634,9 @@ class DeviceCheckPage(QWidget):
         def cb(indata, frames, time_info, status):
             if status:
                 return
-            sample = indata[::4].astype(np.float32) / 32768.0
+            g = float(cfg.digital_gain)
+            sample = indata[::4].astype(np.float32) / 32768.0 * g
+            np.clip(sample, -1.0, 1.0, out=sample)
             rms = float(np.sqrt(np.mean(sample * sample) + 1e-12))
             level = min(1.0, rms * 4.0)
             with self.audio._level_lock:  # type: ignore[attr-defined]

@@ -5,6 +5,7 @@
   python run.py --camera 2                   # override: use /dev/video2 (numeric)
   python run.py --camera "USB Camera"        # override: match by v4l2 name
   python run.py --mic "USB Composite"        # override: match by sounddevice name
+  python run.py --audio-gain 6               # louder software gain (default 4)
   python run.py --imu-mac AA:BB:..           # override: skip cache, explicit MAC
   python run.py --imu-rescan                 # drop cached MAC, BLE-scan fresh
   python run.py --output ./somewhere         # change output root
@@ -57,6 +58,8 @@ def parse_args() -> argparse.Namespace:
                    help="Save all 21 hand keypoints per frame (default: on)")
     p.add_argument("--no-keypoints", dest="keypoints", action="store_false",
                    help="Skip saving keypoints.csv (angles.csv only)")
+    p.add_argument("--audio-gain", type=float, default=None,
+                   help="Mic digital gain multiplier before WAV write (default from config)")
     return p.parse_args()
 
 
@@ -108,6 +111,8 @@ def build_config(args: argparse.Namespace) -> AppConfig:
         cfg.output_root = args.output
     if args.keypoints is not None:
         cfg.angles.save_keypoints = args.keypoints
+    if args.audio_gain is not None:
+        cfg.audio.digital_gain = args.audio_gain
     cfg.output_root.mkdir(parents=True, exist_ok=True)
     return cfg
 

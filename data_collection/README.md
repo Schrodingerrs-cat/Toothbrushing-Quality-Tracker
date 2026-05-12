@@ -74,7 +74,7 @@ session_P01_20260418_143012/
 ├── video.mp4         # H.264-ish, configured fps
 ├── frames.csv        # frame_index, t_unix
 ├── audio.wav         # 16 kHz mono by default
-├── audio.csv         # block_index, t_unix, samples
+├── audio.csv         # block_index, t_unix, samples, rms_norm, peak_norm (sync + per-block level)
 ├── imu.csv           # t_unix, epoch_ms, ax, ay, az, gx, gy, gz,
 │                     #   roll_deg, pitch_deg, yaw_deg, sensor
 ├── angles.csv        # t_unix, frame_index, hand,

@@ -6,11 +6,10 @@ Uses sounddevice (PortAudio) because:
   * integer dtype (int16) means we can stream straight to a PCM WAV via
     soundfile without resampling
 
-The audio callback runs on PortAudio's thread. We append the block to
-the WAV writer and timestamp `(block_index, t_unix)` for cross-modality
-alignment. Block-rate is sample_rate / blocksize (e.g. 16k/1024 ≈ 15.6 Hz),
-which is plenty for alignment — the WAV itself has sample-perfect
-timing within a block.
+The audio callback runs on PortAudio's thread. After optional digital
+gain we append each block to the WAV writer and write one CSV row per
+block: wall time for sync plus lightweight RMS/peak so sessions can be
+QC'd without loading `audio.wav`.
 """
 
 from __future__ import annotations
@@ -162,7 +161,9 @@ class AudioRecorder:
         )
         self._csv_fh = open(self.out_dir / "audio.csv", "w", newline="")
         self._csv = csv.writer(self._csv_fh)
-        self._csv.writerow(["block_index", "t_unix", "samples"])
+        self._csv.writerow(
+            ["block_index", "t_unix", "samples", "rms_norm", "peak_norm"]
+        )
         self._block_index = 0
 
         # Disk writer runs on a worker thread so the PortAudio callback never
@@ -207,15 +208,21 @@ class AudioRecorder:
     def _cb(self, indata, frames, time_info, status):
         if status:
             self.error = str(status)
-        # Compute level on a downsampled copy — keeps the PA thread cheap.
-        # int16 → float32 in [-1, 1] for RMS.
-        sample = indata[::4].astype(np.float32) / 32768.0
+        gain = float(self.cfg.digital_gain)
+        if gain != 1.0:
+            x = indata.astype(np.float32) * gain
+            np.clip(x, -32768.0, 32767.0, out=x)
+            block = x.astype(np.int16)
+        else:
+            block = indata.copy()
+        # Level on a downsampled copy — keeps the PA thread cheap.
+        sample = block[::4].astype(np.float32) / 32768.0
         rms = float(np.sqrt(np.mean(sample * sample) + 1e-12))
         with self._level_lock:
             # Smooth a touch so the meter doesn't strobe.
             self._level = 0.6 * self._level + 0.4 * min(1.0, rms * 4.0)
         try:
-            self._q.put_nowait((indata.copy(), now()))
+            self._q.put_nowait((block, now()))
         except queue.Full:
             # Drop a block rather than block PortAudio. Should be rare.
             pass
@@ -229,5 +236,14 @@ class AudioRecorder:
             if self._wav is None or self._csv is None:
                 continue
             self._wav.write(block)
-            self._csv.writerow([self._block_index, f"{t:.6f}", len(block)])
+            f32 = block.astype(np.float32) / 32768.0
+            rms_norm = float(np.sqrt(np.mean(f32 * f32) + 1e-12))
+            peak_norm = float(np.max(np.abs(block.astype(np.float32)))) / 32768.0
+            self._csv.writerow([
+                self._block_index,
+                f"{t:.6f}",
+                len(block),
+                f"{rms_norm:.6f}",
+                f"{peak_norm:.6f}",
+            ])
             self._block_index += 1

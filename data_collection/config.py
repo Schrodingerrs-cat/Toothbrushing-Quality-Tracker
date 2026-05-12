@@ -39,6 +39,10 @@ class AudioConfig:
     channels: int = 1
     blocksize: int = 1024
     dtype: str = "int16"
+    # Linear gain applied in software before writing WAV (and before the VU
+    # meter). Helps quiet sources (e.g. brushing) without OS mixer tweaks;
+    # loud taps may clip — reduce gain or enable ALSA capture volume instead.
+    digital_gain: float = 4.0
 
 
 @dataclass
