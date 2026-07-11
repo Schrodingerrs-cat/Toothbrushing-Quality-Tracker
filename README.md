@@ -1,7 +1,6 @@
-# Toothbrushing Quality Tracker (Research Repository)
+# Multimodal Human Activity Learning and Data Collection System: Toothbrushing
 
-This repository tracks our end-to-end work on toothbrush detection and brushing-quality monitoring for Raspberry Pi deployment.  
-It is a research and iteration repo, so multiple versions coexist and each folder captures a different experiment direction.
+Research repository for multimodal human activity learning and data collection focused on toothbrushing — spanning CNN detection, hand-landmark tracking, IMU/audio fusion, and Raspberry Pi edge deployment.
 
 ## What we are trying to build
 
