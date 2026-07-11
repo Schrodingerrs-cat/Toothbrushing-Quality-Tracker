@@ -42,7 +42,7 @@ class AudioConfig:
     # Linear gain applied in software before writing WAV (and before the VU
     # meter). Helps quiet sources (e.g. brushing) without OS mixer tweaks;
     # loud taps may clip — reduce gain or enable ALSA capture volume instead.
-    digital_gain: float = 4.0
+    digital_gain: float = 8.0
 
 
 @dataclass

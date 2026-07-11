@@ -14,9 +14,12 @@ logs/
 runs/
 session/
 data_collection/sessions/
-analysis/
-benchmark/
-export/
+**/analysis/bbox_viz/
+**/analysis/*.png
+**/analysis/*.jpg
+
+# local editor / agent config
+.claude/
 
 # IMU pairing state (machine-local)
 .metawear/

@@ -5,7 +5,7 @@
   python run.py --camera 2                   # override: use /dev/video2 (numeric)
   python run.py --camera "USB Camera"        # override: match by v4l2 name
   python run.py --mic "USB Composite"        # override: match by sounddevice name
-  python run.py --audio-gain 6               # louder software gain (default 4)
+  python run.py --audio-gain 12              # louder software gain (default 8)
   python run.py --imu-mac AA:BB:..           # override: skip cache, explicit MAC
   python run.py --imu-rescan                 # drop cached MAC, BLE-scan fresh
   python run.py --output ./somewhere         # change output root

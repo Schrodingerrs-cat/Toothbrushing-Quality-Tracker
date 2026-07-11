@@ -17,13 +17,16 @@ naturally involve both hands in frame.
 Output schema (both files):
   `angles.csv`  — t_unix, frame_index, hand,
                   wrist_pitch_deg, wrist_roll_deg, valid
-  `keypoints.csv` — t_unix, frame_index, hand, x0, y0, ..., x20, y20
+  `keypoints.csv` — t_unix, frame_index, hand,
+                    x0, y0, z0, ..., x20, y20, z20
 
 `hand` is "L" or "R" when a hand is detected; empty string for the
 single placeholder row written when no hands are detected at all in
 that frame. So a frame produces 1 row (no detection or one-hand mode)
-or up to 2 rows (two-hand mode, both hands visible). Pixel coordinates
-are in the source video frame; the upstream model is 2D-only.
+or up to 2 rows (two-hand mode, both hands visible). x/y are pixel
+coordinates in the source video frame; z is the MediaPipe-style depth
+relative to the wrist in the model's normalized scale (dimensionless,
+≈ ±0.2 in typical brushing-grip frames, smaller = closer to camera).
 """
 
 from __future__ import annotations
@@ -65,6 +68,14 @@ def _load_pipeline(cfg: AnglesConfig):
         providers=["CPUExecutionProvider"],
     )
     return palm, lm, rotate_and_crop_rectangle
+
+
+def _keypoint_header() -> list[str]:
+    """Header for keypoints.csv: t_unix, frame_index, hand, x0,y0,z0,...,x20,y20,z20."""
+    header = ["t_unix", "frame_index", "hand"]
+    for i in range(21):
+        header += [f"x{i}", f"y{i}", f"z{i}"]
+    return header
 
 
 def _compute_angles(landmarks: np.ndarray) -> tuple[float, float]:
@@ -175,10 +186,7 @@ class AnglesExtractor:
             if self.cfg.save_keypoints:
                 self._kp_fh = open(self.out_dir / "keypoints.csv", "w", newline="")
                 self._kp = csv.writer(self._kp_fh)
-                header = ["t_unix", "frame_index", "hand"]
-                for i in range(21):
-                    header += [f"x{i}", f"y{i}"]
-                self._kp.writerow(header)
+                self._kp.writerow(_keypoint_header())
 
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="angles", daemon=True)
@@ -213,10 +221,7 @@ class AnglesExtractor:
         if self.cfg.save_keypoints:
             self._kp_fh = open(self.out_dir / "keypoints.csv", "w", newline="")
             self._kp = csv.writer(self._kp_fh)
-            header = ["t_unix", "frame_index", "hand"]
-            for i in range(21):
-                header += [f"x{i}", f"y{i}"]
-            self._kp.writerow(header)
+            self._kp.writerow(_keypoint_header())
         self._write_csv = True
 
     def set_out_dir(self, out_dir: Path) -> None:
@@ -383,6 +388,9 @@ class AnglesExtractor:
             landmarks_list, lr_meta = self._lm(  # type: ignore[misc]
                 images=crops, rects=rects
             )
+            # Z (depth per landmark) is stashed on the wrapper instance
+            # immediately after __call__. Order matches landmarks_list.
+            z_list = list(getattr(self._lm, "last_z", []) or [])
         except Exception as e:
             self.error = f"landmark: {e}"
             self._write_invalid(idx, t)
@@ -394,9 +402,18 @@ class AnglesExtractor:
 
         # Per-hand processing. lr_meta[i] is
         #   [rotated_image_width, rotated_image_height, 0=left | 1=right]
-        per_hand_results: dict[str, tuple[np.ndarray, tuple[float, float]]] = {}
+        per_hand_results: dict[
+            str, tuple[np.ndarray, np.ndarray, tuple[float, float]]
+        ] = {}
         for i, lm_raw in enumerate(landmarks_list):
             lm = np.asarray(lm_raw, dtype=np.float64)
+            # Z may be absent if the upstream wrapper is an older version
+            # without the last_z attribute — fall back to zeros so the CSV
+            # column count stays stable instead of silently varying.
+            if i < len(z_list) and z_list[i] is not None and len(z_list[i]) == 21:
+                z = np.asarray(z_list[i], dtype=np.float64)
+            else:
+                z = np.zeros(21, dtype=np.float64)
             try:
                 hand_label = "L" if float(lr_meta[i][2]) < 0.5 else "R"
             except (IndexError, TypeError):
@@ -406,23 +423,23 @@ class AnglesExtractor:
             # the ONNX classifier sometimes mispredicts), keep the one
             # with the larger palm bbox — almost always the closer hand.
             if hand_label in per_hand_results:
-                prev_lm, _ = per_hand_results[hand_label]
+                prev_lm, _, _ = per_hand_results[hand_label]
                 prev_size = (prev_lm[:, 0].ptp() + prev_lm[:, 1].ptp())
                 this_size = (lm[:, 0].ptp() + lm[:, 1].ptp())
                 if this_size <= prev_size:
                     continue
-            per_hand_results[hand_label] = (lm, (pitch, roll))
+            per_hand_results[hand_label] = (lm, z, (pitch, roll))
 
         # Publish the latest snapshot. Keys not in this frame are
         # dropped — `latest_landmarks(max_age_s=…)` will then skip them
         # naturally. This avoids stale ghosts on the overlay.
         with self._lock:
             self._latest_per_hand = {h: r[0] for h, r in per_hand_results.items()}
-            self._latest_angles_per_hand = {h: r[1] for h, r in per_hand_results.items()}
+            self._latest_angles_per_hand = {h: r[2] for h, r in per_hand_results.items()}
             self._latest_t_per_hand = {h: t for h in per_hand_results}
 
         # Write one row per detected hand into both CSVs.
-        for hand_label, (lm, (pitch, roll)) in per_hand_results.items():
+        for hand_label, (lm, z, (pitch, roll)) in per_hand_results.items():
             if self._csv is not None:
                 self._csv.writerow(
                     [f"{t:.6f}", idx, hand_label,
@@ -430,8 +447,8 @@ class AnglesExtractor:
                 )
             if self._kp is not None:
                 row = [f"{t:.6f}", idx, hand_label]
-                for p in lm:
-                    row += [f"{p[0]:.3f}", f"{p[1]:.3f}"]
+                for p, zi in zip(lm, z):
+                    row += [f"{p[0]:.3f}", f"{p[1]:.3f}", f"{float(zi):.6f}"]
                 self._kp.writerow(row)
         self.frames_processed += 1
 
@@ -448,4 +465,4 @@ class AnglesExtractor:
         if self._csv is not None:
             self._csv.writerow([f"{t:.6f}", idx, "", "", "", 0])
         if self._kp is not None:
-            self._kp.writerow([f"{t:.6f}", idx, ""] + [""] * (21 * 2))
+            self._kp.writerow([f"{t:.6f}", idx, ""] + [""] * (21 * 3))

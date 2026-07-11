@@ -76,6 +76,16 @@ class HandLandmark(object):
             output.name for output in self.onnx_session.get_outputs()
         ]
 
+        # Per-call cache of the Z coordinate from the model (one np.ndarray
+        # of shape (21,) per kept hand, same order as the 2D landmarks).
+        # The 2D return value preserves the legacy (21, 2) shape so existing
+        # callers (pi_deploy/run.py, vendored app.py) keep working; new
+        # callers that want depth read `self.last_z` after each __call__.
+        # Units match the model's normalized space (divided by input_h),
+        # i.e. roughly comparable to the un-rescaled x/y in pixels-of-224
+        # before image-space rescaling.
+        self.last_z: List[np.ndarray] = []
+
 
     def __call__(
         self,
@@ -252,6 +262,7 @@ class HandLandmark(object):
         """
         hand_landmarks = np.asarray([], dtype=np.int32)
         extracted_hands = []
+        extracted_zs: List[np.ndarray] = []
         rotated_image_size_leftrights = []
 
         keep = hand_scores[:, 0] > self.class_score_th # hand_score > self.class_score_th
@@ -299,6 +310,12 @@ class HandLandmark(object):
             rescaled_xy[:, 0] = (rescaled_xy[:, 0] * input_w - half_pad_size_224x224[0]) / resize_scale_224x224[0]
             rescaled_xy[:, 1] = (rescaled_xy[:, 1] * input_h - half_pad_size_224x224[1]) / resize_scale_224x224[1]
             rescaled_xy = rescaled_xy.astype(np.int32)
+            # Model outputs xyz interleaved (63 floats = 21 * (x,y,z)). Z is
+            # depth relative to the wrist in the same normalized scale as
+            # x/y (already divided by input_h above). Image rotation is in
+            # the 2D plane so Z is invariant — we just keep the per-point
+            # normalized depth here for downstream 3D analysis.
+            rescaled_z = np.asarray(rrn_lms[2::3], dtype=np.float32)
 
             height, width = view_image.shape[:2]
             image_center = (width//2, height//2)
@@ -330,6 +347,10 @@ class HandLandmark(object):
             hand_landmarks[..., 0] = hand_landmarks[..., 0] + rcx - roatated_hand_half_width
             hand_landmarks[..., 1] = hand_landmarks[..., 1] + rcy - roatated_hand_half_height
             extracted_hands.append(hand_landmarks)
+            extracted_zs.append(rescaled_z)
             rotated_image_size_leftrights.append([rotated_image_width, rotated_image_height, float(left_hand_0_or_right_hand_1)])
 
+        # Stash Z keyed by call (matches order of extracted_hands). Callers
+        # that want depth read `self.last_z` immediately after __call__.
+        self.last_z = extracted_zs
         return np.asarray(extracted_hands, dtype=np.int32), np.asarray(rotated_image_size_leftrights)

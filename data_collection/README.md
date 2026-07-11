@@ -80,7 +80,9 @@ session_P01_20260418_143012/
 ├── angles.csv        # t_unix, frame_index, hand,
 │                     #   wrist_pitch_deg, wrist_roll_deg, valid
 ├── keypoints.csv     # t_unix, frame_index, hand,
-│                     #   x0,y0, …, x20,y20  (pixel coords)
+│                     #   x0,y0,z0, …, x20,y20,z20
+│                     #   (x,y in source-frame pixels; z is wrist-
+│                     #    relative depth in MediaPipe normalized units)
 ├── segments.csv      # t_unix_start, t_unix_end, label
 │                     #   brushing labels: {upper_left, upper_right,
 │                     #                     lower_left, lower_right}

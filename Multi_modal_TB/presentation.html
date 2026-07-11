@@ -1,0 +1,842 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Multi-Modal Toothbrushing — 3-Day Progress Review</title>
+<style>
+  :root {
+    --bg: #0b1220;
+    --bg-elev: #111a2e;
+    --panel: #16223d;
+    --panel-2: #1c2a4a;
+    --text: #e8edf7;
+    --text-dim: #9aa5bf;
+    --text-mute: #6b7796;
+    --accent: #5fb8ff;
+    --accent-2: #7df0c8;
+    --warn: #ffb35a;
+    --bad: #ff7a85;
+    --rule: #2a3656;
+    --grid: rgba(255,255,255,0.04);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
+    font-feature-settings: "ss01", "cv11";
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+    height: 100vh;
+    width: 100vw;
+  }
+  .deck {
+    width: 100vw;
+    height: 100vh;
+    position: relative;
+  }
+  .slide {
+    position: absolute;
+    inset: 0;
+    padding: 56px 80px 64px 80px;
+    display: none;
+    flex-direction: column;
+    overflow-y: auto;
+    background:
+      linear-gradient(180deg, rgba(255,255,255,0.012) 0%, rgba(0,0,0,0) 30%),
+      var(--bg);
+  }
+  .slide.active { display: flex; }
+
+  /* Slide header */
+  .eyebrow {
+    color: var(--accent);
+    font-size: 13px;
+    letter-spacing: 0.18em;
+    font-weight: 600;
+    text-transform: uppercase;
+    margin-bottom: 16px;
+  }
+  h1 {
+    font-size: 56px;
+    line-height: 1.05;
+    font-weight: 700;
+    margin: 0 0 18px 0;
+    letter-spacing: -0.02em;
+  }
+  h2 {
+    font-size: 38px;
+    line-height: 1.1;
+    font-weight: 700;
+    margin: 0 0 28px 0;
+    letter-spacing: -0.015em;
+  }
+  h3 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 0 0 8px 0;
+    color: var(--text);
+  }
+  p, li { font-size: 17px; line-height: 1.55; color: var(--text-dim); }
+  p.lead { font-size: 22px; line-height: 1.45; color: var(--text); max-width: 880px; }
+  strong { color: var(--text); font-weight: 600; }
+  code {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 0.92em;
+    color: var(--accent-2);
+    background: rgba(125, 240, 200, 0.07);
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+
+  /* Layout */
+  .row { display: flex; gap: 28px; }
+  .col { flex: 1; min-width: 0; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; }
+  .grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+
+  /* Cards */
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 14px;
+    padding: 24px 26px;
+  }
+  .card.accent { border-color: rgba(95, 184, 255, 0.4); background: linear-gradient(180deg, rgba(95,184,255,0.07), var(--panel)); }
+  .card .label {
+    font-size: 12px;
+    color: var(--text-mute);
+    text-transform: uppercase;
+    letter-spacing: 0.14em;
+    font-weight: 600;
+    margin-bottom: 10px;
+  }
+  .card .big {
+    font-size: 44px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+    line-height: 1;
+    margin-bottom: 8px;
+  }
+  .card .sub { font-size: 14px; color: var(--text-dim); }
+
+  /* Tags */
+  .tag {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    padding: 3px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--rule);
+    color: var(--text-dim);
+    margin-right: 6px;
+  }
+  .tag.accent { color: var(--accent); border-color: rgba(95,184,255,0.4); background: rgba(95,184,255,0.08); }
+  .tag.green { color: var(--accent-2); border-color: rgba(125,240,200,0.4); background: rgba(125,240,200,0.08); }
+  .tag.warn { color: var(--warn); border-color: rgba(255,179,90,0.4); background: rgba(255,179,90,0.08); }
+
+  /* Slide number / footer */
+  .slide-footer {
+    position: absolute;
+    bottom: 22px; left: 80px; right: 80px;
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 12px; color: var(--text-mute);
+    letter-spacing: 0.1em;
+  }
+  .progress {
+    height: 2px;
+    background: var(--rule);
+    flex: 1;
+    margin: 0 24px;
+    border-radius: 2px;
+    overflow: hidden;
+  }
+  .progress-bar {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.3s ease;
+  }
+
+  /* Cover */
+  .cover { justify-content: center; padding-left: 96px; padding-right: 96px; }
+  .cover .title {
+    font-size: 88px; line-height: 0.95; font-weight: 800; letter-spacing: -0.03em;
+    margin: 0 0 28px 0;
+    background: linear-gradient(180deg, #ffffff 0%, #b9c5e6 100%);
+    -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+  .cover .subtitle { font-size: 26px; color: var(--text-dim); margin-bottom: 36px; max-width: 720px; line-height: 1.35; }
+  .cover .meta { display: flex; gap: 56px; margin-top: 64px; }
+  .cover .meta-item { }
+  .cover .meta-item .k { font-size: 12px; letter-spacing: 0.16em; color: var(--text-mute); text-transform: uppercase; }
+  .cover .meta-item .v { font-size: 18px; color: var(--text); font-weight: 600; margin-top: 4px; }
+
+  /* Timeline */
+  .timeline {
+    margin-top: 24px;
+    border-left: 2px solid var(--rule);
+    padding-left: 28px;
+    position: relative;
+  }
+  .timeline .entry {
+    position: relative;
+    padding-bottom: 22px;
+  }
+  .timeline .entry:last-child { padding-bottom: 0; }
+  .timeline .dot {
+    position: absolute;
+    left: -36px;
+    top: 6px;
+    width: 14px; height: 14px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 4px rgba(95,184,255,0.15);
+  }
+  .timeline .date {
+    font-size: 12px;
+    letter-spacing: 0.12em;
+    color: var(--text-mute);
+    text-transform: uppercase;
+    font-weight: 600;
+  }
+  .timeline .commit {
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 12px;
+    color: var(--accent);
+    margin-left: 10px;
+  }
+  .timeline .title-line { font-size: 18px; color: var(--text); font-weight: 600; margin-top: 4px; }
+  .timeline .blurb { font-size: 14px; color: var(--text-dim); margin-top: 4px; }
+
+  /* Bullet list */
+  ul.clean { list-style: none; padding: 0; margin: 0; }
+  ul.clean li {
+    position: relative;
+    padding-left: 24px;
+    margin-bottom: 10px;
+    font-size: 16px;
+    color: var(--text-dim);
+    line-height: 1.5;
+  }
+  ul.clean li::before {
+    content: "";
+    position: absolute;
+    left: 0; top: 10px;
+    width: 8px; height: 2px;
+    background: var(--accent);
+  }
+
+  /* Pipeline diagram */
+  .pipeline-svg { width: 100%; height: auto; }
+
+  /* Compare table */
+  table.compare {
+    width: 100%; border-collapse: collapse;
+    margin-top: 12px;
+    font-size: 15px;
+  }
+  table.compare th, table.compare td {
+    text-align: left; padding: 12px 14px;
+    border-bottom: 1px solid var(--rule);
+  }
+  table.compare th {
+    font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase;
+    color: var(--text-mute); font-weight: 600;
+  }
+  table.compare td { color: var(--text-dim); }
+  table.compare td.k { color: var(--text); font-weight: 500; }
+  table.compare tr:hover td { background: rgba(255,255,255,0.02); }
+
+  /* Stat row */
+  .stat-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+
+  /* Quote / callout */
+  .callout {
+    border-left: 3px solid var(--accent);
+    padding: 16px 20px;
+    background: rgba(95,184,255,0.05);
+    border-radius: 0 10px 10px 0;
+    color: var(--text);
+    font-size: 17px;
+    line-height: 1.55;
+  }
+
+  /* Navigation hint */
+  .nav-hint {
+    position: fixed;
+    bottom: 22px; right: 24px;
+    font-size: 11px; color: var(--text-mute);
+    letter-spacing: 0.1em;
+    background: rgba(0,0,0,0.4);
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--rule);
+  }
+
+  /* Stage badges in pipeline */
+  .stage-1 { color: var(--accent); }
+  .stage-2 { color: var(--accent-2); }
+
+  /* Param table */
+  .params {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr;
+    gap: 0;
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .params .pcell {
+    padding: 10px 14px;
+    font-size: 14px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .params .pcell:nth-last-child(-n+2) { border-bottom: none; }
+  .params .pcell.h { color: var(--text-mute); font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; font-weight: 600; }
+  .params .pcell.k { color: var(--text); }
+  .params .pcell.v { color: var(--accent-2); font-family: ui-monospace, monospace; text-align: right; }
+  .params .pcell.total { font-weight: 700; color: var(--text); background: rgba(95,184,255,0.06); }
+</style>
+</head>
+<body>
+
+<div class="deck" id="deck">
+
+  <!-- 1. Cover -->
+  <section class="slide cover active">
+    <div class="eyebrow">Progress Review · May 7 – May 10, 2026</div>
+    <h1 class="title">Multi-Modal<br/>Toothbrushing System</h1>
+    <p class="subtitle">Three days of data-collection hardening, architecture design, and bring-up — a snapshot of where we are and where the model goes next.</p>
+    <div class="meta">
+      <div class="meta-item"><div class="k">Window</div><div class="v">May 8 – May 10</div></div>
+      <div class="meta-item"><div class="k">Commits</div><div class="v">7</div></div>
+      <div class="meta-item"><div class="k">Files touched</div><div class="v">43</div></div>
+      <div class="meta-item"><div class="k">Net LOC</div><div class="v">+2,420 / −693</div></div>
+    </div>
+  </section>
+
+  <!-- 2. Where we were -->
+  <section class="slide">
+    <div class="eyebrow">Context</div>
+    <h2>Where we started, May 7</h2>
+    <div class="grid-2">
+      <div class="card">
+        <h3 style="color: var(--accent);">Data collection app existed</h3>
+        <ul class="clean">
+          <li>PyQt5 capture: video + audio + IMU + hand-pose angles</li>
+          <li>Consent flow + scripted brushing protocol</li>
+          <li>Working on a single hand-tuned laptop only</li>
+          <li>Cold-start required ~5 CLI flags every launch</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3 style="color: var(--warn);">Open gaps</h3>
+        <ul class="clean">
+          <li>No portable bring-up — devices were indexed numerically</li>
+          <li>IMU dropouts mid-session went undetected</li>
+          <li>Keypoints schema didn't match the model output</li>
+          <li>No second-machine setup guide</li>
+          <li>No design doc for the actual multi-modal pipeline</li>
+        </ul>
+      </div>
+    </div>
+    <p class="lead" style="margin-top: 32px;">The work fell into two streams: <strong>finish making data collection real</strong>, and <strong>commit to a multi-modal architecture</strong> on paper.</p>
+  </section>
+
+  <!-- 3. Timeline -->
+  <section class="slide">
+    <div class="eyebrow">7 commits, 3 days</div>
+    <h2>Timeline</h2>
+    <div class="timeline">
+      <div class="entry">
+        <div class="dot" style="background: var(--accent-2);"></div>
+        <div><span class="date">May 8 · 14:42</span><span class="commit">8444462</span></div>
+        <div class="title-line">Name-based device selection + sample-rate negotiation</div>
+        <div class="blurb">Cameras and mics referenced by name, not index. PortAudio sample-rate negotiation. 13 files, +927 / −422.</div>
+      </div>
+      <div class="entry">
+        <div class="dot" style="background: var(--accent-2);"></div>
+        <div><span class="date">May 8 · 14:56</span><span class="commit">ed45d3b</span></div>
+        <div class="title-line">Zero-flag launch via device caches + IMU BLE resilience</div>
+        <div class="blurb">Camera / mic / IMU MAC cached to <code>~/.cache/data_collection/</code>. BLE on-disconnect handler. 7 files, +234 / −21.</div>
+      </div>
+      <div class="entry">
+        <div class="dot"></div>
+        <div><span class="date">May 9 · 15:40</span><span class="commit">300534f</span></div>
+        <div class="title-line">Visual-inertial readiness — keypoints default-on, randomized tiles, race fixes</div>
+        <div class="blurb">21×2 pixel keypoints now written by default. Tile positions shuffled per session. IMU/angles thread races resolved.</div>
+      </div>
+      <div class="entry">
+        <div class="dot"></div>
+        <div><span class="date">May 9 · 17:37</span><span class="commit">1f4d2a1</span></div>
+        <div class="title-line">Multi-modal design workspace + negative-activity collection phase</div>
+        <div class="blurb">New <code>Multi_modal_TB/</code> with README + 394-line architecture.md. Drinking / washing / combing tiles after the four brushing quadrants.</div>
+      </div>
+      <div class="entry">
+        <div class="dot"></div>
+        <div><span class="date">May 9 · 18:07</span><span class="commit">2caeb10</span></div>
+        <div class="title-line">Fix keypoints schema (2D not 3D) and lenient activity-phase trigger</div>
+        <div class="blurb">Matched on-disk schema to the actual ONNX output. Activity phase no longer needed all four quadrants done.</div>
+      </div>
+      <div class="entry">
+        <div class="dot"></div>
+        <div><span class="date">May 9 · 18:36</span><span class="commit">a829ab5</span></div>
+        <div class="title-line">Per-phase two-hand detection + drop wrong brush_yaw column</div>
+        <div class="blurb">Brushing phase tracks one hand; activity phase tracks two. Removed a derived angle that pointed nowhere near the brush.</div>
+      </div>
+      <div class="entry">
+        <div class="dot" style="background: var(--warn);"></div>
+        <div><span class="date">May 10 · 17:32</span><span class="commit">bc4ad5c</span></div>
+        <div class="title-line">SETUP.md for new-machine bring-up</div>
+        <div class="blurb">Python + BlueZ + setcap + known IMU MAC, end-to-end. Today.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. Theme: Data Collection Hardening (May 8) -->
+  <section class="slide">
+    <div class="eyebrow">May 8 · Theme 1</div>
+    <h2>Data collection got portable</h2>
+    <div class="grid-2">
+      <div>
+        <h3 style="margin-bottom: 14px;">Before</h3>
+        <ul class="clean">
+          <li>USB index 0 = "the right camera" — only on this laptop</li>
+          <li>Sample rate hard-coded to 16 kHz; analog mics rejected</li>
+          <li>Every launch needed <code>--camera 2 --mic "USB Audio" --imu-mac ...</code></li>
+          <li>BLE drop mid-session was silent</li>
+        </ul>
+      </div>
+      <div>
+        <h3 style="margin-bottom: 14px;">After</h3>
+        <ul class="clean">
+          <li>Devices selected by <strong>substring of name</strong>, fallback to index</li>
+          <li>PortAudio sample-rate <strong>negotiated</strong>, not assumed</li>
+          <li>Last-good selection cached to <code>~/.cache/data_collection/</code></li>
+          <li>BLE <code>on_disconnect</code> sets <code>connected=False</code>; <code>sample_count</code> + <code>last_sample_t</code> in <code>metadata.json</code></li>
+          <li>Launch with zero flags on a known machine</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout" style="margin-top: 30px;">
+      <strong>Why it matters.</strong> A multimodal session is only as good as the operator's ability to start one. Every CLI flag is a place a non-technical operator gives up.
+    </div>
+  </section>
+
+  <!-- 5. Theme: Visual-Inertial Readiness (May 9) -->
+  <section class="slide">
+    <div class="eyebrow">May 9 · Theme 2</div>
+    <h2>Visual-inertial readiness</h2>
+    <p class="lead" style="margin-bottom: 28px;">Three changes that together turned the app from "demo" into something whose recordings are usable for training.</p>
+    <div class="grid-3">
+      <div class="card">
+        <div class="label">Substrate</div>
+        <h3>Keypoints default-on</h3>
+        <p>Full 21 × (x, y) per detected hand per frame, on disk by default. Derived angles use only 5 of 21 landmarks — saving raw is the only way the MLP keeps the option of rediscovering features.</p>
+      </div>
+      <div class="card">
+        <div class="label">Bias</div>
+        <h3>Randomized tile layout</h3>
+        <p>2 × 2 quadrant tiles shuffle per session; the layout is logged in <code>metadata.json:tile_layout</code>. Habit-driven click order ("I always tap top-left first") can no longer leak into labels via slowly drifting features.</p>
+      </div>
+      <div class="card">
+        <div class="label">Robustness</div>
+        <h3>IMU / angles race fixes</h3>
+        <p>Each acquisition thread stamps with <code>time.time()</code> at write time. Concurrent writes to <code>segments.csv</code> resolved. <code>imu.csv</code> now also keeps device-side <code>epoch_ms</code> for BLE-jitter correction in post.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 6. Theme: Multi-Modal Design Workspace -->
+  <section class="slide">
+    <div class="eyebrow">May 9 · Theme 3</div>
+    <h2>A design workspace, on paper, before code</h2>
+    <p class="lead" style="margin-bottom: 28px;">
+      <code>Multi_modal_TB/</code> is planning artifacts only — no training code yet. Goal: stop arguing about the network before we have a written commitment to a topology.
+    </p>
+    <div class="grid-2">
+      <div class="card accent">
+        <div class="label">Two-stage commitment</div>
+        <h3>Decoupled by design</h3>
+        <p style="margin-top: 10px;"><span class="tag accent">Stage 1</span> <strong>Brushing-activity gate.</strong> Audio + RGB frame → binary <code>is_brushing</code>. Heavy stages only fire when this is True.</p>
+        <p style="margin-top: 10px;"><span class="tag green">Stage 2</span> <strong>Quadrant classifier.</strong> 21-pt landmarks (~30 Hz) + IMU 6-axis (~100 Hz) → softmax over 4 mouth quadrants.</p>
+      </div>
+      <div class="card">
+        <div class="label">Hard constraints, locked</div>
+        <ul class="clean">
+          <li>No IMU <strong>downsampling</strong> — the whole reason we capture 100 Hz</li>
+          <li>No landmark <strong>upsampling</strong> — interpolated frames teach spurious patterns</li>
+          <li>Asynchrony is a <strong>feature</strong> handled by decision ticks, not a bug to filter away</li>
+          <li>Visual-inertial <strong>framing</strong> — not visual-inertial odometry. Classification, not pose.</li>
+          <li>Every claim tagged <code>[EMPIRICALLY SHOWN]</code>, <code>[REASONABLE HYPOTHESIS]</code>, or <code>[OPEN QUESTION]</code></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 7. The Pipeline diagram -->
+  <section class="slide">
+    <div class="eyebrow">Architecture</div>
+    <h2>The full pipeline, one picture</h2>
+    <svg class="pipeline-svg" viewBox="0 0 1200 480" xmlns="http://www.w3.org/2000/svg" style="margin-top: 8px;">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#5fb8ff"/>
+        </marker>
+        <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="#7df0c8"/>
+        </marker>
+      </defs>
+
+      <!-- Stage 1 box -->
+      <rect x="30" y="30" width="540" height="200" rx="12" fill="#16223d" stroke="#5fb8ff" stroke-width="1" stroke-opacity="0.5"/>
+      <text x="50" y="58" fill="#5fb8ff" font-family="-apple-system, Inter, sans-serif" font-size="12" font-weight="700" letter-spacing="2">STAGE 1 — BRUSHING GATE</text>
+
+      <!-- inputs -->
+      <rect x="50" y="80" width="120" height="42" rx="8" fill="#1c2a4a" stroke="#2a3656"/>
+      <text x="110" y="106" fill="#e8edf7" font-size="14" text-anchor="middle" font-family="Inter, sans-serif">audio</text>
+
+      <rect x="50" y="148" width="120" height="42" rx="8" fill="#1c2a4a" stroke="#2a3656"/>
+      <text x="110" y="174" fill="#e8edf7" font-size="14" text-anchor="middle" font-family="Inter, sans-serif">camera frame</text>
+
+      <!-- stage 1 nets -->
+      <rect x="230" y="80" width="140" height="42" rx="8" fill="#0b1220" stroke="#5fb8ff"/>
+      <text x="300" y="100" fill="#5fb8ff" font-size="13" text-anchor="middle" font-family="Inter, sans-serif" font-weight="600">audio CNN</text>
+      <text x="300" y="115" fill="#9aa5bf" font-size="11" text-anchor="middle">~50 K params</text>
+
+      <rect x="230" y="148" width="140" height="42" rx="8" fill="#0b1220" stroke="#5fb8ff"/>
+      <text x="300" y="168" fill="#5fb8ff" font-size="13" text-anchor="middle" font-family="Inter, sans-serif" font-weight="600">brush CNN</text>
+      <text x="300" y="183" fill="#9aa5bf" font-size="11" text-anchor="middle">MobileNetV3-S — exists</text>
+
+      <!-- AND gate -->
+      <rect x="420" y="115" width="120" height="44" rx="22" fill="#0b1220" stroke="#5fb8ff" stroke-width="1.5"/>
+      <text x="480" y="142" fill="#5fb8ff" font-size="13" text-anchor="middle" font-family="Inter, sans-serif" font-weight="600">gate</text>
+
+      <!-- arrows in stage 1 -->
+      <line x1="170" y1="101" x2="225" y2="101" stroke="#5fb8ff" stroke-width="1.5" marker-end="url(#arr)"/>
+      <line x1="170" y1="169" x2="225" y2="169" stroke="#5fb8ff" stroke-width="1.5" marker-end="url(#arr)"/>
+      <line x1="370" y1="101" x2="420" y2="130" stroke="#5fb8ff" stroke-width="1.5" marker-end="url(#arr)"/>
+      <line x1="370" y1="169" x2="420" y2="144" stroke="#5fb8ff" stroke-width="1.5" marker-end="url(#arr)"/>
+
+      <!-- gate output -->
+      <line x1="540" y1="137" x2="610" y2="137" stroke="#5fb8ff" stroke-width="1.5" marker-end="url(#arr)"/>
+      <text x="620" y="132" fill="#e8edf7" font-size="14" font-family="Inter, sans-serif">is_brushing ?</text>
+      <text x="620" y="150" fill="#6b7796" font-size="11" font-family="Inter, sans-serif">if False → skip Stage 2</text>
+
+      <!-- Stage 2 box -->
+      <rect x="30" y="260" width="1140" height="200" rx="12" fill="#16223d" stroke="#7df0c8" stroke-width="1" stroke-opacity="0.5"/>
+      <text x="50" y="288" fill="#7df0c8" font-size="12" font-weight="700" letter-spacing="2">STAGE 2 — QUADRANT CLASSIFIER (fires only when gate = True)</text>
+
+      <!-- inputs -->
+      <rect x="50" y="310" width="180" height="42" rx="8" fill="#1c2a4a" stroke="#2a3656"/>
+      <text x="140" y="330" fill="#e8edf7" font-size="13" text-anchor="middle" font-family="Inter, sans-serif">21-pt landmarks</text>
+      <text x="140" y="345" fill="#9aa5bf" font-size="11" text-anchor="middle">~30 Hz, 21 × (x, y)</text>
+
+      <rect x="50" y="378" width="180" height="42" rx="8" fill="#1c2a4a" stroke="#2a3656"/>
+      <text x="140" y="398" fill="#e8edf7" font-size="13" text-anchor="middle" font-family="Inter, sans-serif">IMU 6-axis</text>
+      <text x="140" y="413" fill="#9aa5bf" font-size="11" text-anchor="middle">~100 Hz, acc + gyro</text>
+
+      <!-- encoders -->
+      <rect x="290" y="310" width="180" height="42" rx="8" fill="#0b1220" stroke="#7df0c8"/>
+      <text x="380" y="330" fill="#7df0c8" font-size="13" text-anchor="middle" font-family="Inter, sans-serif" font-weight="600">landmark encoder</text>
+      <text x="380" y="345" fill="#9aa5bf" font-size="11" text-anchor="middle">MLP, ~16 K params → 64-d</text>
+
+      <rect x="290" y="378" width="180" height="42" rx="8" fill="#0b1220" stroke="#7df0c8"/>
+      <text x="380" y="398" fill="#7df0c8" font-size="13" text-anchor="middle" font-family="Inter, sans-serif" font-weight="600">IMU encoder</text>
+      <text x="380" y="413" fill="#9aa5bf" font-size="11" text-anchor="middle">1D-CNN, ~50 K → 64-d</text>
+
+      <!-- fusion -->
+      <rect x="540" y="345" width="180" height="42" rx="8" fill="#0b1220" stroke="#7df0c8" stroke-width="1.5"/>
+      <text x="630" y="365" fill="#7df0c8" font-size="13" text-anchor="middle" font-family="Inter, sans-serif" font-weight="600">fusion</text>
+      <text x="630" y="380" fill="#9aa5bf" font-size="11" text-anchor="middle">concat → MLP</text>
+
+      <!-- classifier head -->
+      <rect x="780" y="345" width="180" height="42" rx="8" fill="#0b1220" stroke="#7df0c8" stroke-width="1.5"/>
+      <text x="870" y="365" fill="#7df0c8" font-size="13" text-anchor="middle" font-family="Inter, sans-serif" font-weight="600">classifier head</text>
+      <text x="870" y="380" fill="#9aa5bf" font-size="11" text-anchor="middle">→ softmax 4-class</text>
+
+      <!-- arrows stage 2 -->
+      <line x1="230" y1="331" x2="285" y2="331" stroke="#7df0c8" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <line x1="230" y1="399" x2="285" y2="399" stroke="#7df0c8" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <line x1="470" y1="331" x2="540" y2="362" stroke="#7df0c8" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <line x1="470" y1="399" x2="540" y2="370" stroke="#7df0c8" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <line x1="720" y1="366" x2="775" y2="366" stroke="#7df0c8" stroke-width="1.5" marker-end="url(#arrG)"/>
+
+      <!-- quadrant outputs -->
+      <line x1="960" y1="366" x2="1020" y2="366" stroke="#7df0c8" stroke-width="1.5" marker-end="url(#arrG)"/>
+      <text x="1030" y="356" fill="#e8edf7" font-size="13" font-family="Inter, sans-serif">quadrant</text>
+      <text x="1030" y="375" fill="#6b7796" font-size="11" font-family="Inter, sans-serif">UL · UR · LL · LR</text>
+
+      <!-- gate-to-stage-2 connector -->
+      <path d="M 480 159 Q 480 230 380 290" fill="none" stroke="#5fb8ff" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arr)"/>
+      <text x="490" y="220" fill="#9aa5bf" font-size="11" font-family="Inter, sans-serif">gate True →</text>
+    </svg>
+    <p style="margin-top: 18px; color: var(--text-mute); font-size: 14px;">
+      Five networks, two stages, ~1.6 M params total. Same weights ship to both deployment cases — only <strong>where</strong> they run changes.
+    </p>
+  </section>
+
+  <!-- 8. Per-modality stack -->
+  <section class="slide">
+    <div class="eyebrow">Architecture · per-modality</div>
+    <h2>What each network actually is</h2>
+    <div class="grid-2">
+      <div class="card">
+        <span class="tag accent">Stage 1</span>
+        <h3 style="margin-top: 10px;">Audio CNN</h3>
+        <p>Log-mel spectrogram (64 bins, 1 s window, 25 ms hop) → tiny 4-block 2D-CNN → binary brushing-sound logit. Trained on our own <code>audio.wav</code> + held-out negatives.</p>
+        <p style="color: var(--text-mute); font-size: 13px; margin-top: 6px;">~50 K params · ~5 ms on Pi 4 · <span class="tag">YAMNet/PANN-style front-end</span></p>
+      </div>
+      <div class="card">
+        <span class="tag accent">Stage 1</span>
+        <h3 style="margin-top: 10px;">Brush CNN</h3>
+        <p>Already exists — MobileNetV3-Small @ 160, ONNX/TFLite exported. Used as a thresholded "brush in frame" signal feeding the gate. <strong>Reused, not retrained.</strong></p>
+        <p style="color: var(--text-mute); font-size: 13px; margin-top: 6px;">~1.5 M params · ~30 ms on Pi 4 · <span class="tag">from <code>pi_deploy/</code></span></p>
+      </div>
+      <div class="card">
+        <span class="tag green">Stage 2</span>
+        <h3 style="margin-top: 10px;">Landmark encoder</h3>
+        <p>21 × (x, y) per frame, wrist-centered + palm-scaled. Default: <code>Linear(42→128)→ReLU→Linear(128→64)</code>. Escalate to 1D-CNN or TCN over 5–15 frames if single-frame plateaus.</p>
+        <p style="color: var(--text-mute); font-size: 13px; margin-top: 6px;">~12 K params · per-frame · <span class="tag">matches pi_deploy zone classifier intuition</span></p>
+      </div>
+      <div class="card">
+        <span class="tag green">Stage 2</span>
+        <h3 style="margin-top: 10px;">IMU encoder</h3>
+        <p>1.0 s × 100 Hz × 6 ch (optional +4 Madgwick quaternion) → 3-block 1D-CNN → GAP → 64-d. Hammerla et al. IJCAI 2016 justifies the choice over recurrent baselines.</p>
+        <p style="color: var(--text-mute); font-size: 13px; margin-top: 6px;">~50 K params · 1 s window · <span class="tag">[EMPIRICALLY SHOWN]</span></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 9. Async + fusion -->
+  <section class="slide">
+    <div class="eyebrow">Architecture · the hard part</div>
+    <h2>Asynchrony as a feature</h2>
+    <div class="row">
+      <div class="col">
+        <p class="lead" style="margin-bottom: 18px;">Landmarks tick at ~30 Hz. IMU ticks at ~100 Hz. Most papers either resample or pick one.</p>
+        <p>We do neither. <strong>Decision tick = each new landmark frame.</strong> On every tick:</p>
+        <ul class="clean" style="margin-top: 14px;">
+          <li>Newest landmark frame → landmark encoder → 64-d</li>
+          <li>Most-recent 1.0 s of IMU → IMU encoder → 64-d</li>
+          <li>Both feed fusion at fixed dim; the async is invisible to the network</li>
+          <li>IMU keeps native dense temporal info; landmarks act as sparse anchors</li>
+        </ul>
+        <div class="callout" style="margin-top: 20px;">
+          <strong>This is not VIO.</strong> VIO solves continuous 6-DOF pose by EKF/filter. We solve 4-class softmax. Same async multimodal substrate, different task. We borrow VIO's <em>framing</em>, not its filter machinery.
+        </div>
+      </div>
+      <div class="col">
+        <h3 style="margin-bottom: 14px;">Five fusion options, ranked</h3>
+        <table class="compare">
+          <thead><tr><th>#</th><th>Strategy</th><th>When</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td class="k">Late concat</td><td><span class="tag green">start here</span></td></tr>
+            <tr><td>2</td><td class="k">Late gated</td><td>once #1 plateaus</td></tr>
+            <tr><td>3</td><td class="k">Cross-attention</td><td>Case A only, viable but heavier</td></tr>
+            <tr><td>4</td><td class="k">Decision-level vote</td><td>sanity check, not primary</td></tr>
+            <tr><td>5</td><td class="k">Async anchor-correct</td><td><span class="tag warn">[OPEN QUESTION]</span></td></tr>
+          </tbody>
+        </table>
+        <h3 style="margin-top: 26px; margin-bottom: 14px;">Total Stage-2 budget</h3>
+        <div class="params">
+          <div class="pcell h">component</div>
+          <div class="pcell h" style="text-align:right;">params</div>
+          <div class="pcell k">Landmark encoder</div><div class="pcell v">~16 K</div>
+          <div class="pcell k">IMU encoder</div><div class="pcell v">~50 K</div>
+          <div class="pcell k">Fusion + head</div><div class="pcell v">~10 K</div>
+          <div class="pcell k total">Stage-2 add-on</div><div class="pcell v total">~76 K</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 10. Deployment cases -->
+  <section class="slide">
+    <div class="eyebrow">Deployment topology</div>
+    <h2>Same model, two homes</h2>
+    <div class="grid-2">
+      <div class="card">
+        <div class="label" style="color: var(--accent);">Case A · Offloaded</div>
+        <h3 style="margin-top: 8px;">Pi Zero 2W + central PC on LAN</h3>
+        <p style="margin-top: 10px;">Edge runs only brush CNN + landmark ONNX. Everything else (audio CNN, fusion, classifier) runs on the central machine. Streams travel over WebSocket; total ~10 KB/s — <strong>600× headroom</strong> on a normal LAN.</p>
+        <table class="compare" style="margin-top: 14px;">
+          <tr><td class="k">Edge BOM</td><td>Pi Zero 2W (~$15)</td></tr>
+          <tr><td class="k">Latency</td><td>~100–120 ms round-trip</td></tr>
+          <tr><td class="k">Iteration</td><td>retrain → redeploy <strong>one</strong> server</td></tr>
+          <tr><td class="k">Privacy posture</td><td>audio + landmarks leave edge</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <div class="label" style="color: var(--accent-2);">Case B · On-device</div>
+        <h3 style="margin-top: 8px;">Pi 4 or Pi 5 — everything local</h3>
+        <p style="margin-top: 10px;">Single device runs the entire pipeline. Zero network dependency, zero data leaves the device. Pi 5 strongly preferred (A76 + NEON ≈ 2.5× Pi 4's A72).</p>
+        <table class="compare" style="margin-top: 14px;">
+          <tr><td class="k">Edge BOM</td><td>Pi 5 (~$80, active cooling)</td></tr>
+          <tr><td class="k">Latency</td><td>Pi 4 ~70 ms · Pi 5 ~30 ms / decision tick</td></tr>
+          <tr><td class="k">Iteration</td><td>retrain → redeploy <strong>every</strong> device</td></tr>
+          <tr><td class="k">Privacy posture</td><td>nothing leaves the device</td></tr>
+        </table>
+      </div>
+    </div>
+    <div class="callout" style="margin-top: 24px;">
+      <strong>Recommendation.</strong> Start with Case A while the model is changing weekly. Migrate to Case B once weights are frozen and we ship to clinical sites that want offline operation. The trained weights are <em>identical</em>; only inference topology changes.
+    </div>
+  </section>
+
+  <!-- 11. Training plan -->
+  <section class="slide">
+    <div class="eyebrow">Training</div>
+    <h2>Plan: three phases, one cross-val rule</h2>
+    <div class="grid-3">
+      <div class="card">
+        <div class="label">Phase 1</div>
+        <h3>Per-modality baselines</h3>
+        <ul class="clean" style="margin-top: 8px;">
+          <li>Landmark-only quadrant classifier</li>
+          <li>IMU-only quadrant classifier</li>
+          <li>Audio-only brushing detector</li>
+          <li>Brush CNN sanity check on session frames</li>
+        </ul>
+        <p style="margin-top: 10px; color: var(--text-mute); font-size: 13px;">Expected ceilings: landmark 70–85%, IMU 40–60%.</p>
+      </div>
+      <div class="card">
+        <div class="label">Phase 2</div>
+        <h3>Fusion training</h3>
+        <ul class="clean" style="margin-top: 8px;">
+          <li>Freeze encoders; train concat fusion</li>
+          <li>If gap to landmark-only is small: gated fusion</li>
+          <li>Still small: cross-attention</li>
+          <li>Unfreeze and fine-tune end-to-end</li>
+        </ul>
+        <p style="margin-top: 10px; color: var(--text-mute); font-size: 13px;">Target: 80–90% fused, leave-one-out.</p>
+      </div>
+      <div class="card">
+        <div class="label">Phase 3</div>
+        <h3>Stage 1 ⇨ Stage 2 integration</h3>
+        <ul class="clean" style="margin-top: 8px;">
+          <li>Wire gate into the pipeline</li>
+          <li>Validate on continuous sessions</li>
+          <li>Brushing/non-brushing transitions</li>
+          <li>Measure end-to-end latency in chosen case</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout" style="margin-top: 26px;">
+      <strong>Leave-one-participant-out, always.</strong> Otherwise the model learns hand size, grip, wrist anatomy — held-out test looks great, real deployment fails. Plötz & Hammerla 2018 calls this out as the single most common HAR mistake.
+    </div>
+  </section>
+
+  <!-- 12. Negative activity collection -->
+  <section class="slide">
+    <div class="eyebrow">May 9 · Theme 4</div>
+    <h2>Negatives, on purpose</h2>
+    <div class="grid-2">
+      <div>
+        <p class="lead" style="margin-bottom: 22px;">A binary brushing gate is only as good as its negatives. We added a <strong>second phase</strong> after the four brushing quadrants — three non-brushing activities the operator can record back-to-back.</p>
+        <ul class="clean">
+          <li><strong>Drinking water</strong> — wrist tilt that resembles brushing but no scrub</li>
+          <li><strong>Washing face</strong> — both hands at face, looks visually like brushing</li>
+          <li><strong>Combing hair</strong> — repetitive arm motion in similar IMU envelope</li>
+        </ul>
+        <p style="margin-top: 16px;">All three roll up to <code>not_brushing</code> for the Stage 1 gate. The fine-grained labels stay in <code>segments.csv</code> for future human-activity-recognition work.</p>
+      </div>
+      <div class="card">
+        <h3>Phase-aware hand budget</h3>
+        <p style="margin-top: 8px;">A subtle but important fix from commit <code>a829ab5</code>:</p>
+        <ul class="clean" style="margin-top: 14px;">
+          <li><strong>Brushing phase</strong> — track one hand (matches pi_deploy single-hand behavior; the brushing classifier expects one)</li>
+          <li><strong>Activity phase</strong> — track two hands (washing face is a two-handed activity; one hand would hide the signal)</li>
+          <li>Tile positions <strong>randomized</strong> per session, recorded in <code>metadata.json:activity_layout</code></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 13. What's next -->
+  <section class="slide">
+    <div class="eyebrow">Next</div>
+    <h2>What happens after this week</h2>
+    <div class="grid-2">
+      <div>
+        <h3 style="margin-bottom: 12px;">Near-term (this week)</h3>
+        <ul class="clean">
+          <li>Bring up <code>data_collection</code> on the second PC using <code>SETUP.md</code></li>
+          <li>Run a first multi-participant capture pass with the new schema + negatives</li>
+          <li>Spot-check <code>keypoints.csv</code> + <code>imu.csv</code> alignment in post</li>
+          <li>Decide on <code>not_brushing</code> as 5th class vs binary gate</li>
+        </ul>
+      </div>
+      <div>
+        <h3 style="margin-bottom: 12px;">Open questions, deferred until data exists</h3>
+        <ul class="clean">
+          <li>IMU window length <em>T</em> — ablate {0.5, 1.0, 2.0} s</li>
+          <li>Single-frame vs short-stack landmark encoder</li>
+          <li>Madgwick-filtered orientation as IMU input channels (yes / no)</li>
+          <li>Per-participant fine-tuning at deployment</li>
+          <li>Bigger Case-A central model vs identical-to-Case-B model</li>
+        </ul>
+      </div>
+    </div>
+    <div class="callout" style="margin-top: 30px;">
+      <strong>State of the union.</strong> Data-collection is now portable, robust, and labeled to the right granularity. The architecture is committed on paper with peer-reviewed grounding. The next material work item is <em>data</em>, not <em>code</em>.
+    </div>
+  </section>
+
+  <!-- 14. Closing -->
+  <section class="slide cover">
+    <div class="eyebrow">End of deck</div>
+    <h1 class="title" style="font-size: 72px;">Code is the cheap part.<br/>Data is the work.</h1>
+    <p class="subtitle">Three days bought us a capture rig we can trust and an architecture we can defend. The next checkpoint is a real multi-participant dataset and Phase 1 baselines on each modality.</p>
+    <div class="meta">
+      <div class="meta-item"><div class="k">Repo branch</div><div class="v">Toothbrush</div></div>
+      <div class="meta-item"><div class="k">Latest commit</div><div class="v">bc4ad5c · May 10</div></div>
+      <div class="meta-item"><div class="k">Design doc</div><div class="v">Multi_modal_TB/architecture.md · 394 lines</div></div>
+    </div>
+  </section>
+
+  <!-- Footer / progress -->
+  <div class="slide-footer">
+    <div id="slide-num">01</div>
+    <div class="progress"><div class="progress-bar" id="bar"></div></div>
+    <div id="slide-tot">14</div>
+  </div>
+</div>
+
+<div class="nav-hint">← →  ·  SPACE  ·  HOME / END</div>
+
+<script>
+  const slides = document.querySelectorAll('.slide');
+  let idx = 0;
+  const total = slides.length;
+  document.getElementById('slide-tot').textContent = String(total).padStart(2, '0');
+
+  function show(n) {
+    idx = Math.max(0, Math.min(total - 1, n));
+    slides.forEach((s, i) => s.classList.toggle('active', i === idx));
+    document.getElementById('slide-num').textContent = String(idx + 1).padStart(2, '0');
+    document.getElementById('bar').style.width = ((idx + 1) / total * 100) + '%';
+  }
+  show(0);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowRight' || e.key === ' ' || e.key === 'PageDown') { show(idx + 1); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { show(idx - 1); e.preventDefault(); }
+    else if (e.key === 'Home') { show(0); e.preventDefault(); }
+    else if (e.key === 'End') { show(total - 1); e.preventDefault(); }
+  });
+  document.addEventListener('click', (e) => {
+    if (e.target.closest('a, button, input, .nav-hint')) return;
+    const w = window.innerWidth;
+    if (e.clientX > w / 2) show(idx + 1); else show(idx - 1);
+  });
+</script>
+
+</body>
+</html>
