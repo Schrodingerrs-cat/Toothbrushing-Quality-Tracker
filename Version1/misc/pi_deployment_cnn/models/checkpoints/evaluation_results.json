@@ -1,0 +1,9 @@
+{
+  "precision": 0.4423076913625904,
+  "recall": 0.8808510600814848,
+  "f1": 0.5889042474179266,
+  "average_iou": 0.486286461353302,
+  "true_positives": 207,
+  "false_positives": 261,
+  "false_negatives": 28
+}

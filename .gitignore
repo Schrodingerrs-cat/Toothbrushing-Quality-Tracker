@@ -1,15 +1,5 @@
-# models / weights
-*.onnx
-*.tflite
-*.pth
-*.pt
-*.pb
-
-# data / outputs
+# data / outputs (not model weights)
 data/
-checkpoints/
-checkpoints_*/
-models/
 logs/
 runs/
 session/
@@ -35,13 +25,9 @@ __pycache__/
 *.pyc
 .venv/
 
-# nested repos
-**/.git
+# deployment archives (bundled copies of weights already tracked separately)
 *.tar.gz
-Version1/misc/temp_saved_model/
-Version1/misc/tflite_output/
-Version1/misc/pi_deployment_cnn.tar.gz
-Version1/pi_ml_deployment.tar.gz
-toothbrush_v2/models/
-v3_pi/models/
+
+# nested repos / local agent notes
+**/.git
 CLAUDE.md
